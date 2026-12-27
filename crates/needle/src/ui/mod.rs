@@ -301,6 +301,10 @@ pub enum Page {
     },
 }
 impl Page {
+    fn artist(name: &str) -> Option<Self> {
+        (!artist::placeholder(name)).then(|| Self::Artist(name.to_owned()))
+    }
+
     fn title(&self) -> String {
         match self {
             Self::Home => "Home".into(),
@@ -3064,6 +3068,10 @@ impl AppView {
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        // Never change the search, player or back stack for a missing local artist.
+        if matches!(&page, Page::Artist(name) if artist::placeholder(name)) {
+            return;
+        }
         let _slow = bench::Slow::new("navigate");
         // Clicking the page you are on keeps it as it is; only a search on it is cleared.
         if page == self.page {

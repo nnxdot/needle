@@ -1175,12 +1175,16 @@ impl AppView {
                                         .text_color(p.ink_2)
                                         .truncate()
                                         .map(|el| full_text(el, track.display_artist().to_string()))
-                                        .cursor_pointer()
-                                        .hover(|s| s.underline().text_color(p.ink))
                                         .child(track.display_artist().to_string())
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.navigate(artist.clone(), window, cx)
-                                        })),
+                                        .when_some(artist, |el, artist| {
+                                            el.cursor_pointer()
+                                                .hover(|s| s.underline().text_color(p.ink))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.navigate(artist.clone(), window, cx)
+                                                    },
+                                                ))
+                                        }),
                                 )
                         }
                     })

@@ -248,13 +248,18 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = pal(cx);
+        let rows: Vec<_> = rows
+            .iter()
+            .filter(|row| kind != 0 || !super::artist::placeholder(&row.artist))
+            .take(5)
+            .collect();
         let peak = rows.first().map(|r| r.seconds).unwrap_or(1.).max(1.);
         div()
             .flex()
             .flex_col()
             .gap(px(10.))
             .when(rows.is_empty(), |el| el.child(meta("Nothing yet.", cx)))
-            .children(rows.iter().take(5).enumerate().map(|(i, row)| {
+            .children(rows.into_iter().enumerate().map(|(i, row)| {
                 let (name, sub) = match kind {
                     0 => (row.artist.clone(), String::new()),
                     1 => (row.album.clone(), row.artist.clone()),

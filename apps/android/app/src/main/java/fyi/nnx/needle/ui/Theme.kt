@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import fyi.nnx.needle.NeedleApp
 import fyi.nnx.needle.core.ThemeInfo
 
@@ -213,7 +214,9 @@ fun NeedleTheme(content: @Composable () -> Unit) {
         else -> base
     }
     val fonts by NeedleApp.instance.more.collectAsState()
-    val type = remember(fonts.displayFont, app.textScale, fonts.textFont) { needleType(fonts.displayFont, app.textScale, fonts.textFont) }
+    val type = remember(fonts.displayFont, fonts.textFont) { needleType(fonts.displayFont, fonts.textFont) }
+    val density = LocalDensity.current
+    val scaled = remember(density, app.textScale) { density.withTextScale(app.textScale) }
     // The clock and icons at the top follow Needle's page, not the phone's own light or dark mode.
     val view = androidx.compose.ui.platform.LocalView.current
     // The player is always dark, whatever the theme.
@@ -233,6 +236,7 @@ fun NeedleTheme(content: @Composable () -> Unit) {
         typography = type,
     ) {
         androidx.compose.runtime.CompositionLocalProvider(
+            LocalDensity provides scaled,
             LocalTitleFont provides fonts.displayFont,
             LocalRows provides Rows.of(app.density),
             // Settings › Appearance › Look › Style: Glass or Material (material/Style.kt).

@@ -48,9 +48,12 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     )
 }
 
-/// Songs without an artist: nothing is looked up for them.
-fn placeholder(name: &str) -> bool {
-    name.trim().is_empty() || name == "Unknown artist"
+/// A missing tag can be blank or the display label supplied by a media library.
+pub(super) fn placeholder(name: &str) -> bool {
+    let name = name.trim();
+    name.is_empty()
+        || name.eq_ignore_ascii_case("Unknown artist")
+        || name.eq_ignore_ascii_case("<unknown>")
 }
 
 /// Forget the pictures GPUI keeps for these files, so a new picture saved at the same path
@@ -1003,5 +1006,44 @@ impl AppView {
                 .collect();
             let _ = sender.send(Event::ArtistChoices(name, kind, choices));
         });
+    }
+}
+
+#[cfg(test)]
+mod artist_navigation_tests {
+    use super::super::{Page, library::artist_groups};
+    use needle_core::browse::ArtistSummary;
+
+    #[test]
+    fn missing_credits_have_no_artist_destination() {
+        for name in ["", "  ", "Unknown artist", " UNKNOWN Artist ", "<unknown>"] {
+            assert!(Page::artist(name).is_none(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn artist_cards_keep_real_names_and_their_targets() {
+        let artists = [
+            "",
+            "Unknown artist",
+            "Unknown",
+            "Unknown Artist Collective",
+            "Niro",
+        ]
+        .into_iter()
+        .map(|name| ArtistSummary {
+            name: name.into(),
+            ..Default::default()
+        })
+        .collect();
+        let groups = artist_groups(artists);
+        assert_eq!(groups.len(), 3);
+        for (group, name) in groups
+            .iter()
+            .zip(["Unknown", "Unknown Artist Collective", "Niro"])
+        {
+            assert_eq!(group.title, name);
+            assert!(Page::artist(name).as_ref() == Some(&group.page));
+        }
     }
 }

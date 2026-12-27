@@ -1,3 +1,13 @@
+# 2.3.1 [windows]
+Songs without artist tags stay in your library without opening an empty artist page.
+! **Unknown artist.** Missing credits now appear as plain text. Needle hides Go to artist when there is no artist to open.
+- **Browsing.** The artist grid, search and history leave out placeholder names. You can still find the songs in albums, playlists and Songs.
+
+# 2.3.1 [linux]
+Songs without artist tags stay in your library without opening an empty artist page.
+! **Unknown artist.** Missing credits now appear as plain text. Needle hides Go to artist when there is no artist to open.
+- **Browsing.** The artist grid, search and history leave out placeholder names. You can still find the songs in albums, playlists and Songs.
+
 # 2.3.0 [windows]
 Find music faster and choose how it looks while it plays.
 ! **Now Playing.** Choose Silk, Prism or Glow for Immersive Cover. Switch to Vinyl from the Look menu to slide a spinning record out of the sleeve.

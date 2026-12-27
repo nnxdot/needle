@@ -499,36 +499,36 @@ impl AppView {
                 self.artist_target(&current),
                 current.clone(),
             );
-            items.extend([
-                item(
-                    "Now playing",
-                    "albums",
-                    "Go to the album playing",
-                    current.album.clone(),
-                    None,
-                    move |this, window, cx| this.navigate(album.clone(), window, cx),
-                ),
-                item(
+            items.push(item(
+                "Now playing",
+                "albums",
+                "Go to the album playing",
+                current.album.clone(),
+                None,
+                move |this, window, cx| this.navigate(album.clone(), window, cx),
+            ));
+            if let Some(artist) = artist {
+                items.push(item(
                     "Now playing",
                     "artists",
                     "Go to the artist playing",
                     current.artist.clone(),
                     None,
                     move |this, window, cx| this.navigate(artist.clone(), window, cx),
-                ),
-                item(
-                    "Now playing",
-                    "stems",
-                    "Split the song playing into stems",
-                    current.title.clone(),
-                    None,
-                    move |this, _, cx| {
-                        this.big = true;
-                        this.big_side = super::now_playing::Side::Stems;
-                        this.separate(stems.clone(), cx);
-                    },
-                ),
-            ]);
+                ));
+            }
+            items.push(item(
+                "Now playing",
+                "stems",
+                "Split the song playing into stems",
+                current.title.clone(),
+                None,
+                move |this, _, cx| {
+                    this.big = true;
+                    this.big_side = super::now_playing::Side::Stems;
+                    this.separate(stems.clone(), cx);
+                },
+            ));
         }
         items.extend(
             self.plugins
@@ -574,6 +574,7 @@ impl AppView {
                 .artists(&format!("artist contains {quoted}"))
                 .unwrap_or_default()
                 .into_iter()
+                .filter(|a| !super::artist::placeholder(&a.name))
                 .take(4)
                 .map(|a| a.name)
                 .collect();

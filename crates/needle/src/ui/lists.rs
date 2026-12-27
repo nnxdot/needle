@@ -384,18 +384,20 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let names = needle_core::artists::names_of(track);
-        let link = |key: usize, text: String, page: Page, cx: &mut Context<Self>| {
+        let link = |key: usize, text: String, page: Option<Page>, cx: &mut Context<Self>| {
             div()
                 .id((id, key))
                 .min_w_0()
                 .truncate()
                 .text_color(color)
-                .cursor_pointer()
-                .hover(|s| s.underline())
                 .child(text)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.navigate(page.clone(), window, cx)),
-                )
+                .when_some(page, |el, page| {
+                    el.cursor_pointer()
+                        .hover(|s| s.underline())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.navigate(page.clone(), window, cx)
+                        }))
+                })
         };
         if names.len() <= 1 {
             return div()
@@ -417,20 +419,21 @@ impl AppView {
                     .map(|a| a.id.clone())
                     .filter(|id| !id.is_empty());
                 let page = match (&outside, source_id) {
+                    _ if super::artist::placeholder(&name) => None,
                     (
-                        Page::Catalogue {
+                        Some(Page::Catalogue {
                             source,
                             kind: super::catalogue_ui::CatKind::Artist,
                             ..
-                        },
+                        }),
                         Some(artist),
-                    ) => Page::Catalogue {
+                    ) => Some(Page::Catalogue {
                         source: source.clone(),
                         kind: super::catalogue_ui::CatKind::Artist,
                         id: artist,
                         title: name.clone(),
-                    },
-                    _ => Page::Artist(name.clone()),
+                    }),
+                    _ => Some(Page::Artist(name.clone())),
                 };
                 let el = link(i, name, page, cx);
                 let el = if i < last { el.flex_shrink_0() } else { el };

@@ -404,7 +404,19 @@ impl AppView {
         }
         self.found_shown = generation;
         match found {
-            Ok(found) => {
+            Ok(mut found) => {
+                // Filter once, before pairing artist cards with their search keys.
+                let before = found.artists.len();
+                found
+                    .artists
+                    .retain(|a| !super::artist::placeholder(&a.name));
+                found.artist_count = found
+                    .artist_count
+                    .saturating_sub(before - found.artists.len());
+                if matches!(&found.best, Some(Best::Artist(a)) if super::artist::placeholder(&a.name))
+                {
+                    found.best = None;
+                }
                 let names: Vec<String> = found
                     .artists
                     .iter()
@@ -483,7 +495,10 @@ impl AppView {
         });
     }
 
-    pub(super) fn search_home(&mut self, recent: Vec<Recent>, browse: Option<BrowseTiles>) {
+    pub(super) fn search_home(&mut self, mut recent: Vec<Recent>, browse: Option<BrowseTiles>) {
+        recent.retain(
+            |item| !matches!(item, Recent::Artist(a) if super::artist::placeholder(&a.name)),
+        );
         for item in &recent {
             if let Recent::Artist(a) = item {
                 self.request_artist_image(&a.name.clone(), false);

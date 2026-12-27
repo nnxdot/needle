@@ -1746,15 +1746,13 @@ private enum class TitleSize { Phone, Compact, Wide, Centered }
 private fun SongTitle(song: Song, favorite: Boolean?, toggleFavorite: () -> Unit, size: TitleSize, onArtist: () -> Unit, onArtistNamed: (fyi.nnx.needle.core.SongArtist) -> Unit = {}) {
     val centered = size == TitleSize.Centered
     val titleStyle = when (size) {
-        TitleSize.Phone -> MaterialTheme.typography.headlineMedium.copy(fontSize = 30.sp, lineHeight = 36.sp)
-        TitleSize.Compact -> MaterialTheme.typography.headlineSmall
-        TitleSize.Wide -> MaterialTheme.typography.displaySmall.copy(fontSize = 44.sp, lineHeight = 50.sp)
-        TitleSize.Centered -> MaterialTheme.typography.headlineSmall
+        TitleSize.Wide -> MaterialTheme.typography.displaySmall
+        TitleSize.Phone, TitleSize.Compact, TitleSize.Centered -> MaterialTheme.typography.headlineSmall
     }
     val artistStyle = when (size) {
         TitleSize.Wide -> MaterialTheme.typography.titleLarge
         TitleSize.Centered, TitleSize.Compact -> MaterialTheme.typography.bodyLarge
-        TitleSize.Phone -> MaterialTheme.typography.titleMedium.copy(fontSize = 16.5.sp)
+        TitleSize.Phone -> MaterialTheme.typography.titleMedium
     }
     val heart: @Composable () -> Unit = {
         if (favorite != null) {
@@ -1776,6 +1774,12 @@ private fun SongTitle(song: Song, favorite: Boolean?, toggleFavorite: () -> Unit
                 song.shownTitle.ifEmpty { song.title },
                 style = titleStyle,
                 fontWeight = FontWeight.Bold,
+                // Fit the space left by the heart. Keep a readable floor at every text size.
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(
+                    minFontSize = titleStyle.fontSize * 0.8f,
+                    maxFontSize = titleStyle.fontSize,
+                    stepSize = 0.5.sp,
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.semantics { heading() },

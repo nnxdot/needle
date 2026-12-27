@@ -198,7 +198,7 @@ impl AppView {
                     } else {
                         artist.clone()
                     },
-                    Some(Page::Artist(artist.clone())),
+                    Page::artist(artist),
                 ),
             ],
             Page::Artist(_) => vec![("Artists".into(), Some(Page::Artists))],
