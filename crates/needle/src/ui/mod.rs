@@ -5,6 +5,7 @@ mod ambient;
 mod appearance;
 mod apple_music;
 mod apple_music_ui;
+mod art_fade;
 mod artist;
 mod artist_photos;
 mod artists_ui;
@@ -729,6 +730,7 @@ pub struct AppView {
     library_sleeves: bool,
     fixed_amber: bool,
     home_pins: Vec<String>,
+    sidebar_collapsed: [bool; 3],
     home_slot: usize,
     crate_index: usize,
     crate_scroll: f32,
@@ -744,6 +746,7 @@ pub struct AppView {
     /// The cloud or bubbles laid out by the core, for the view and order they were asked for.
     genre_art: Option<(usize, bool, std::rc::Rc<needle_core::genre_art::GenreArt>)>,
     page: Page,
+    page_arrival: Option<Instant>,
     back: Vec<Page>,
     /// Pages left by going back, for going forward again (a new page clears it).
     forward: Vec<Page>,
@@ -995,6 +998,9 @@ pub struct AppView {
     fade: ambient::Fade,
     /// The whole-window cover glow, fading from one cover to the next.
     glow_fade: ambient::GlowFade,
+    page_light: art_fade::ArtFade,
+    player_light: art_fade::ArtFade,
+    player_cover: art_fade::ArtFade,
     /// The film-grain tile, once written (`Some(None)` if it could not be).
     grain_file: Option<Option<PathBuf>>,
     media_keys: Option<media_keys::MediaKeys>,
@@ -1669,6 +1675,11 @@ impl AppView {
             library_sleeves,
             fixed_amber,
             home_pins,
+            sidebar_collapsed: library
+                .get_json(chrome::SIDEBAR_GROUPS)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
             home_slot: 0,
             crate_index: 0,
             crate_scroll: 0.,
@@ -1683,6 +1694,7 @@ impl AppView {
             playback,
             settings,
             page: Page::Home,
+            page_arrival: None,
             back: vec![],
             forward: vec![],
             tracks: vec![],
@@ -1839,6 +1851,9 @@ impl AppView {
             looks: Default::default(),
             fade: ambient::Fade::new(pal(cx)),
             glow_fade: ambient::GlowFade::default(),
+            page_light: art_fade::ArtFade::default(),
+            player_light: art_fade::ArtFade::default(),
+            player_cover: art_fade::ArtFade::default(),
             grain_file: None,
             media_keys,
             hotkeys: Some(hotkeys),
@@ -3129,6 +3144,8 @@ impl AppView {
         if self.page == Page::Search && page!=Page::Search {
             self.reset_search_results();
         }
+        self.page_arrival =
+            (self.page != page && motion::enabled(cx) && !motion::by_key()).then(Instant::now);
         self.page = page;
         self.page_scroll.set_offset(point(px(0.), px(0.)));
         self.pending_scroll = None;
@@ -4495,7 +4512,7 @@ impl AppView {
         let backdrop = if self.liquid() {
             div().into_any_element()
         } else {
-            self.page_backdrop(cx)
+            self.page_backdrop(window, cx)
         };
         // macOS Liquid Glass: one surface (the system draws it, under Needle's
         // layer), with the sidebar, the player, and the side panel floating on it;
@@ -4869,6 +4886,10 @@ impl Render for AppView {
             } else {
                 window.request_animation_frame();
             }
+        }
+        if !self.big && !self.big_moving && !self.immersive {
+            self.player_cover.clear(window, cx);
+            self.player_light.clear(window, cx);
         }
         // The big player grows over the page, under the usual title bar; once open, it fills the
         // window under the title bar, which then carries its buttons. Its contents stay where

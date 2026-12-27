@@ -5,24 +5,23 @@ use super::{
 use gpui::{prelude::*, *};
 use needle_core::audio::Command;
 
-/// The immersive cover across the top (Settings › Appearance › Immersive cover): the whole
-/// square, sharp, as large as the free area (`w` wide, `h` tall at most) lets it be and never
-/// above 1.25 times its own pixels; at the top, centred, melting into the player's soft
-/// backdrop at its foot and, when it is narrower than the area, at its sides (the backdrop
-/// fills the room beside it and under the pane). GPUI cannot fade a picture with a mask, so
-/// the cover is drawn as nested copies of itself, the outer ones more see-through. A moving
-/// cover is one picture, its foot and sides under a veil of the page's colour.
+fn immersive_height(height: f32, below: f32) -> f32 {
+    (height * 0.72).min(height - below + 75.).max(160.)
+}
+
+/// Still covers dissolve into their own blurred colours. Animated covers keep
+/// GPUI's native frame clock and use a light veil at their edges.
 fn top_cover(
+    fade: &mut super::art_fade::ArtFade,
     path: &str,
     moving: bool,
     veil: Hsla,
     w: f32,
-    full: f32,
     h: f32,
-    scale: f32,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
-    /// Nested copies, from the edge in.
-    const LAYERS: usize = 64;
+    let scale = window.scale_factor();
     // On whole screen pixels, so the copies' edges and pictures line up exactly.
     let snap = |v: f32| (v * scale).round() / scale.max(0.5);
     let most = (!moving)
@@ -35,15 +34,15 @@ fn top_cover(
     let frames = moving
         .then(|| super::moving::image(std::path::Path::new(path)))
         .flatten();
-    // As wide as the window (`full`): the darker strip at its top runs under the pane too.
     let mut layer = div()
         .absolute()
         .top_0()
         .left_0()
-        .w(px(full.max(w)))
+        .w(px(w))
         .h(px(side_len))
         .overflow_hidden();
     if let Some(frames) = frames {
+        fade.clear(window, cx);
         let veil_edge = |angle: f32| {
             linear_gradient(
                 angle,
@@ -93,65 +92,36 @@ fn top_cover(
                 )
             });
     } else {
-        // The largest copy kept for this size (never one smaller than it is drawn).
-        let still: ImageSource = super::thumbs::for_size(path, side_len)
-            .unwrap_or_else(|| path.into())
-            .into();
-        // Nested copies of the cover, each a little smaller (in from the sides, up from the
-        // foot): their strengths stack to a smooth ramp, and no two copies meet edge to edge,
-        // so there is no seam. Over the blurred copy of the same picture the steps vanish.
-        let side = if narrower { side_len * 0.18 } else { 0. };
-        let foot = side_len * 0.45;
-        let mut shown = 0f32;
-        for k in 0..LAYERS {
-            let t = (k + 1) as f32 / LAYERS as f32;
-            let target = t * t * (3. - 2. * t);
-            // The opacity that brings what is shown so far up to the target.
-            let alpha = if shown >= 1. {
-                0.
-            } else {
-                1. - (1. - target) / (1. - shown)
-            };
-            shown = target;
-            let inset = snap(side * k as f32 / LAYERS as f32);
-            let lift = snap(foot * k as f32 / LAYERS as f32);
-            let (x, cw, ch) = (x0 + inset, side_len - 2. * inset, side_len - lift);
-            layer = layer.child(
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .top_0()
-                    .w(px(cw))
-                    .h(px(ch))
-                    .overflow_hidden()
-                    .opacity(alpha.clamp(0., 1.))
-                    .child(
-                        img(still.clone())
-                            .absolute()
-                            .left(px(x0 - x))
-                            .top_0()
-                            .size(px(side_len))
-                            .object_fit(ObjectFit::Cover),
-                    ),
-            );
-        }
+        let file = super::thumbs::for_square(path, side_len).unwrap_or_else(|| path.into());
+        let finish = super::art_fade::Finish::Cover { sides: narrower };
+        layer = layer.children(
+            fade.layers((file, finish), window, cx)
+                .map(|(image, opacity)| {
+                    img(image)
+                        .absolute()
+                        .left(px(x0))
+                        .top_0()
+                        .size(px(side_len))
+                        .opacity(opacity)
+                }),
+        );
     }
-    // At its top, a little darker, so the round buttons read.
-    layer
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top_0()
-                .h(px(120.))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(veil.opacity(0.45), 0.),
-                    linear_color_stop(veil.opacity(0.), 1.),
-                )),
-        )
-        .into_any_element()
+    layer.into_any_element()
+}
+
+/// The top veil spans the window even while a panel moves the artwork.
+fn title_veil(veil: Hsla) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top_0()
+        .h(px(120.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(veil.opacity(0.42), 0.),
+            linear_color_stop(veil.opacity(0.), 1.),
+        ))
 }
 
 /// A cover file's own size in pixels (its longer side), read from its header once.
@@ -388,13 +358,8 @@ impl AppView {
         // Settings › Appearance › Immersive cover: the cover sharp at the top, edge to edge,
         // melting into its own colour below; the parts start under it.
         let moving = current.as_ref().and_then(|c| self.moving_cover(&c.track));
-        let imm_h = (h * 0.7).max(240.);
-        let tone_of = |c: Option<Hsla>| match c {
-            Some(c) if p.dark => hsla(c.h, (c.s * 0.8).min(0.5), 0.15, 1.),
-            Some(c) => hsla(c.h, (c.s * 0.7).min(0.45), 0.88, 1.),
-            None if p.dark => hsla(0., 0., 0.1, 1.),
-            None => hsla(0., 0., 0.92, 1.),
-        };
+        // Leave room for the title, including when lyrics take an extra row.
+        let imm_h = immersive_height(h, below);
         let immersive = (self.settings.immersive_cover && big_look == "cover" && !vinyl)
             .then(|| {
                 moving.clone().or_else(|| {
@@ -408,19 +373,20 @@ impl AppView {
             .map(|path| {
                 #[cfg(debug_assertions)]
                 let _part = super::e2e::Part::new("immersive cover");
-                (
-                    top_cover(
-                        &path,
-                        moving.is_some(),
-                        p.canvas,
-                        area_w,
-                        w,
-                        imm_h,
-                        window.scale_factor(),
-                    ),
-                    tone_of(tint),
+                top_cover(
+                    &mut self.player_cover,
+                    &path,
+                    moving.is_some(),
+                    p.canvas,
+                    area_w,
+                    imm_h,
+                    window,
+                    cx,
                 )
             });
+        if immersive.is_none() {
+            self.player_cover.clear(window, cx);
+        }
         let top = match tint {
             Some(c) if p.dark => hsla(c.h, (c.s * 0.8).min(0.45), 0.2, 1.),
             Some(c) => hsla(c.h, (c.s * 0.7).min(0.4), 0.86, 1.),
@@ -456,25 +422,13 @@ impl AppView {
             (fade_out, None)
         };
         // The backdrop: the blurred cover, under an immersive cover too (it melts into it).
-        let backdrop = look.and_then(|l| l.blur).map(|blur| {
-            img(blur)
-                .absolute()
-                .top(px(-h * 0.1))
-                .left(px(-w * 0.1))
-                .w(px(w * 1.2))
-                .h(px(h * 1.2))
-                .object_fit(ObjectFit::Cover)
-                .opacity(
-                    if ambient && !p.dark {
-                        0.55
-                    } else if ambient {
-                        1.
-                    } else if p.dark {
-                        0.85
-                    } else {
-                        0.55
-                    } * fit,
-                )
+        let measuring = current
+            .as_ref()
+            .and_then(|item| item.track.artwork.as_deref())
+            .is_some_and(|path| self.measuring_cover(path));
+        let blur = look.and_then(|l| l.blur).or_else(|| {
+            self.player_light
+                .waiting_background(big_look != "video" && measuring)
         });
         // Settings › Appearance › Video glow: the playing video far out of focus, in the
         // backdrop's place, under the same veil.
@@ -486,9 +440,31 @@ impl AppView {
             .flatten();
         #[cfg(debug_assertions)]
         drop(glow_part);
-        let backdrop = match &glow {
-            Some((_, true)) => None,
-            _ => backdrop,
+        let backdrop = if let Some(file) = blur.filter(|_| !matches!(glow, Some((_, true)))) {
+            let strength = if ambient && p.dark {
+                1.
+            } else {
+                backdrop_opacity
+            } * fit;
+            let layers =
+                self.player_light
+                    .layers((file, super::art_fade::Finish::Player), window, cx);
+            Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .children(layers.map(move |(image, alpha)| {
+                        img(image)
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Fill)
+                            .opacity(alpha * strength)
+                    })),
+            )
+        } else {
+            self.player_light.clear(window, cx);
+            None
         };
         // The picture's place: the pane (a window too narrow for both), the video, the look's
         // stage, the card; on an immersive cover, room (the cover is behind).
@@ -709,6 +685,21 @@ impl AppView {
             .relative()
             .overflow_hidden()
             .flex()
+            // A new cover must not restart the queue's entrance or reset the
+            // interactive controls. Only the base colour has a track-specific ID.
+            .child(motion::animate(
+                div().absolute().inset_0(),
+                ("big-tint", tint_serial),
+                680,
+                cx,
+                move |el, t| {
+                    el.bg(linear_gradient(
+                        180.,
+                        linear_color_stop(motion::mix(from, to, t), 0.),
+                        linear_color_stop(canvas, 0.85),
+                    ))
+                },
+            ))
             .children(backdrop)
             .children(glow.map(|(layer, _)| layer))
             // Vignette: darken toward the edges and fade into the page at the bottom, so the
@@ -716,34 +707,28 @@ impl AppView {
             .map(|el| {
                 el.child(div().absolute().inset_0().bg(linear_gradient(
                     180.,
-                    linear_color_stop(p.canvas.opacity(0.25), 0.),
-                    linear_color_stop(p.canvas.opacity(0.8), 1.),
+                    linear_color_stop(p.canvas.opacity(if p.dark { 0.08 } else { 0.28 }), 0.),
+                    linear_color_stop(p.canvas.opacity(if p.dark { 0.88 } else { 0.93 }), 0.96),
                 )))
                 .child(div().absolute().inset_0().bg(linear_gradient(
                     90.,
-                    linear_color_stop(p.canvas.opacity(0.45), 0.),
-                    linear_color_stop(p.canvas.opacity(0.), 0.3),
+                    linear_color_stop(p.canvas.opacity(0.28), 0.),
+                    linear_color_stop(p.canvas.opacity(0.), 0.4),
                 )))
                 .child(div().absolute().inset_0().bg(linear_gradient(
                     270.,
-                    linear_color_stop(p.canvas.opacity(0.45), 0.),
-                    linear_color_stop(p.canvas.opacity(0.), 0.3),
+                    linear_color_stop(p.canvas.opacity(0.28), 0.),
+                    linear_color_stop(p.canvas.opacity(0.), 0.4),
                 )))
             })
             // The immersive cover over the backdrop it melts into.
-            .children(immersive.map(|(layer, _)| layer))
+            // Keep the cover over the song title all the way through a pane transition.
+            .children(immersive.map(|layer| div().absolute().top_0().left(px(shift)).child(layer)))
+            .when(!plain, |el| el.child(title_veil(canvas)))
             .children(fade_over_top.map(|frame| div().absolute().top_0().left_0().child(frame)))
             .child(column)
             .children(pane);
-        motion::animate(player, ("big-tint", tint_serial), 900, cx, move |el, t| {
-            let tone = motion::mix(from, to, t);
-            // Immersive: all of it the cover's tone.
-            el.bg(linear_gradient(
-                180.,
-                linear_color_stop(tone, 0.),
-                linear_color_stop(canvas, 0.85),
-            ))
-        })
+        player.into_any_element()
     }
 
     /// The big player's own buttons, in the title bar while it is open: the round close and
@@ -962,7 +947,14 @@ fn queue_summary(count: usize, seconds: f64) -> String {
 
 #[cfg(test)]
 mod queue_caption_tests {
-    use super::queue_summary;
+    use super::{immersive_height, queue_summary};
+
+    #[test]
+    fn compact_cover_makes_room_for_song_details() {
+        assert_eq!(immersive_height(620., 362.), 333.);
+        assert_eq!(immersive_height(620., 398.), 297.);
+        assert_eq!(immersive_height(1200., 220.).round(), 864.);
+    }
 
     #[test]
     fn queue_summary_handles_hours_and_unknown_duration() {

@@ -96,15 +96,11 @@ impl AppView {
         };
         let font = (title_room * 1.63 / title.chars().count().max(1) as f32)
             .clamp(30., (hero_height * 0.235).min(76.));
-        // Reuse the ambient artwork cache. A single sleeve stays sharp at every size.
-        let look = art.and_then(|path| self.cached_look(path));
-        let tint = look
-            .as_ref()
-            .map(|l| l.vivid)
-            .unwrap_or_else(|| super::widgets::seed_color(&title));
-        let image = look
-            .and_then(|l| l.blur)
-            .or_else(|| art.and_then(|a| super::thumbs::for_square(a, 42.)));
+        // The sheet supplies a continuous pool of artwork colour behind the
+        // whole feature and the first shelf. Use the active theme for the type.
+        let palette = super::pal(cx);
+        let ink = palette.ink;
+        let accent = palette.accent;
         // Prewarm the other pins at one bounded size. A fast switch can reuse
         // the thumbnail already shown by the picker while the larger copy loads.
         if wide {
@@ -130,8 +126,8 @@ impl AppView {
                 None => super::widgets::cover_rounded(None, &title, side, 9., cx),
             };
             let page = page.clone();
-            div()
-                .id("featured-sleeve")
+            let jacket = div()
+                .id(("featured-sleeve", index))
                 .absolute()
                 .top(px((hero_height - side) * 0.5))
                 .right(px(margin))
@@ -149,7 +145,10 @@ impl AppView {
                 ))
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.navigate(page.clone(), window, cx)),
-                )
+                );
+            super::motion::animate(jacket, ("home-jacket", index), 360, cx, move |el, t| {
+                el.right(px(margin - 20. * (1. - t))).opacity(t)
+            })
         });
         let white = gpui::white();
         let cocoa: Hsla = rgb(0x231913).into();
@@ -168,24 +167,24 @@ impl AppView {
                     .gap_2()
                     .items_center()
                     .border_1()
-                    .border_color(white.opacity(0.18))
+                    .border_color(ink.opacity(0.15))
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .bg(if primary { gold } else { white.opacity(0.12) })
-                    .text_color(if primary { cocoa } else { white })
+                    .bg(if primary { gold } else { ink.opacity(0.08) })
+                    .text_color(if primary { cocoa } else { ink })
                     .cursor_pointer()
                     .hover(move |s| {
                         s.bg(if primary {
                             rgb(0xf2c988).into()
                         } else {
-                            white.opacity(0.24)
+                            ink.opacity(0.16)
                         })
                     })
-                    .child(glyph(icon).size(px(16.)).text_color(if primary {
-                        cocoa
-                    } else {
-                        white
-                    }))
+                    .child(
+                        glyph(icon)
+                            .size(px(16.))
+                            .text_color(if primary { cocoa } else { ink }),
+                    )
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         match &action {
@@ -212,13 +211,13 @@ impl AppView {
                 .size(px(39.))
                 .rounded_full()
                 .border_1()
-                .border_color(white.opacity(0.22))
+                .border_color(ink.opacity(0.15))
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(white.opacity(0.12))
-                .hover(|s| s.bg(white.opacity(0.24)))
-                .child(glyph("more").text_color(white))
+                .bg(ink.opacity(0.08))
+                .hover(|s| s.bg(ink.opacity(0.16)))
+                .child(glyph("more").text_color(ink))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -244,32 +243,7 @@ impl AppView {
                 .h(px(hero_height))
                 .flex_shrink_0()
                 .overflow_hidden()
-                .text_color(white)
-                .bg(linear_gradient(
-                    110.,
-                    linear_color_stop(hsla(tint.h, 0.25, 0.10, 1.), 0.),
-                    linear_color_stop(hsla(tint.h, 0.30, 0.32, 1.), 1.),
-                ))
-                .children(image.map(|file| {
-                    img(file)
-                        .absolute()
-                        .right_0()
-                        .top_0()
-                        .h_full()
-                        .w_full()
-                        .opacity(if wide { 0.47 } else { 0.82 })
-                        .object_fit(ObjectFit::Cover)
-                }))
-                .child(div().absolute().inset_0().bg(linear_gradient(
-                    90.,
-                    linear_color_stop(hsla(tint.h, 0.32, 0.085, 0.96), 0.10),
-                    linear_color_stop(cocoa.opacity(0.04), 0.96),
-                )))
-                .child(div().absolute().inset_0().bg(linear_gradient(
-                    180.,
-                    linear_color_stop(cocoa.opacity(0.01), 0.36),
-                    linear_color_stop(cocoa.opacity(0.60), 1.),
-                )))
+                .text_color(ink)
                 .child(
                     div()
                         .relative()
@@ -286,7 +260,7 @@ impl AppView {
                                 .items_center()
                                 .gap_2()
                                 .text_size(px(11.))
-                                .text_color(rgb(0xffda9a))
+                                .text_color(accent)
                                 .font_weight(FontWeight::BOLD)
                                 .child(
                                     glyph(if pins.is_empty() {
@@ -295,12 +269,13 @@ impl AppView {
                                         "pin-fill"
                                     })
                                     .size(px(15.))
-                                    .text_color(rgb(0xffda9a)),
+                                    .text_color(accent),
                                 )
                                 .child(kind),
                         )
-                        .child(
+                        .child(super::motion::animate(
                             div()
+                                .relative()
                                 .id("featured-title")
                                 .max_w(px(title_room))
                                 .tooltip({
@@ -315,15 +290,24 @@ impl AppView {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.navigate(open.clone(), window, cx)
                                 })),
-                        )
-                        .child(
+                            ("home-title", index),
+                            265,
+                            cx,
+                            |el, t| el.top(px(7. * (1. - t))).opacity(t),
+                        ))
+                        .child(super::motion::animate(
                             div()
+                                .relative()
                                 .max_w(px(title_room))
                                 .truncate()
                                 .text_size(px(14.))
-                                .text_color(white.opacity(0.86))
+                                .text_color(palette.ink_2)
                                 .child(description),
-                        )
+                            ("home-detail", index),
+                            310,
+                            cx,
+                            |el, t| el.top(px(5. * (1. - t))).opacity(t),
+                        ))
                         .child(div().mt_3().child(actions)),
                 )
                 .children(sleeve)
@@ -346,7 +330,11 @@ impl AppView {
                             .flex()
                             .p(px(4.))
                             .rounded(px(if wide { 18. } else { 21. }))
-                            .bg(gpui::black().opacity(0.30))
+                            .bg(if palette.dark {
+                                gpui::black().opacity(0.24)
+                            } else {
+                                white.opacity(0.46)
+                            })
                             .border_1()
                             .border_color(white.opacity(0.16))
                             .children(pins.iter().enumerate().map(|(i, list)| {
@@ -391,9 +379,9 @@ impl AppView {
                                                 .rounded_full()
                                                 .w(px(if index == i { 19. } else { 10. }))
                                                 .bg(if index == i {
-                                                    gold
+                                                    accent
                                                 } else {
-                                                    white.opacity(0.56)
+                                                    ink.opacity(0.50)
                                                 }),
                                         )
                                     })
@@ -478,7 +466,8 @@ pub(super) fn vinyl_sleeve(
                 .child(label),
         );
     let disc = super::motion::animate(disc, "sleeve-unfold", 400, cx, move |el, t| {
-        el.left(px(side * (0.04 + 0.635 * t)))
+        // Let the jacket settle first, then slide the record clear of its spine.
+        el.left(px(side * (0.04 + 0.635 * t * t)))
     });
     div()
         .relative()

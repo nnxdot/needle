@@ -14,6 +14,37 @@ use needle_core::{audio::Command, audio::Repeat, model::format_duration};
 /// The height of the strip with the sung line under the player.
 const LYRIC_STRIP: f32 = 22.;
 
+pub(super) const SIDEBAR_GROUPS: &str = "desktop.sidebar_collapsed";
+
+#[derive(Clone, Copy)]
+pub(super) enum Group {
+    Library = 0,
+    Collections = 1,
+    Playlists = 2,
+}
+
+/// Pinned playlists follow Home's order. Do not reorder the library or server lists.
+fn sidebar_lists<'a>(
+    lists: &'a [super::Playlist],
+    pins: &'a [String],
+) -> impl Iterator<Item = &'a super::Playlist> {
+    let pinned = pins.iter().enumerate().filter_map(move |(i, id)| {
+        if pins[..i].contains(id) {
+            return None;
+        }
+        lists.iter().find(|list| list.id == *id)
+    });
+    pinned.chain(lists.iter().filter(move |list| !pins.contains(&list.id)))
+}
+
+fn selection(p: &super::theme::Palette) -> Background {
+    linear_gradient(
+        100.,
+        linear_color_stop(p.accent.opacity(if p.dark { 0.24 } else { 0.17 }), 0.),
+        linear_color_stop(p.accent.opacity(if p.dark { 0.09 } else { 0.055 }), 1.),
+    )
+}
+
 /// The player bar's small round buttons on the right (loop, volume, sound, speakers, lyrics,
 /// mini player, queue): their icons are three quarters of this, about 20 px, so they read
 /// from across the room.
@@ -233,32 +264,43 @@ impl AppView {
                 cx.listener(move |this, _, window, cx| this.navigate(page.clone(), window, cx)),
             );
         }
-        // The rows' corners: capsules on glass, else the small size.
+        let playlist = matches!(page, Page::Playlist(_));
+        let count =
+            (page == Page::Songs && self.total > 0).then(|| super::widgets::count(self.total));
         let radius = if capsule { 12. } else { super::glass::SMALL };
         div()
             .id(id)
+            .relative()
             .flex_shrink_0()
-            .h(px(34.))
+            .h(px(if playlist { 39. } else { 34. }))
             .mx_2()
             .px(px(10.))
             .rounded(px(radius))
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(if playlist { 7. } else { 10. }))
             .cursor_pointer()
-            .text_size(px(13.5))
+            .text_size(px(if playlist { 13. } else { 13.5 }))
             .when(active, |el| {
-                el.bg(if capsule {
-                    super::motion::mix(
-                        super::glass::capsule(&p, false),
-                        p.accent.opacity(0.22),
-                        0.38,
-                    )
-                } else {
-                    p.accent_soft
-                })
-                .text_color(p.ink)
-                .font_weight(FontWeight::MEDIUM)
+                el.bg(selection(&p))
+                    .text_color(p.ink)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(super::motion::animate(
+                        div()
+                            .absolute()
+                            .left(px(1.))
+                            .w(px(3.))
+                            .rounded_full()
+                            .bg(p.accent),
+                        "nav-selected",
+                        180,
+                        cx,
+                        move |el, t| {
+                            let height = 8. + 10. * t;
+                            let centre = if playlist { 19.5 } else { 17. };
+                            el.top(px(centre - height / 2.)).h(px(height))
+                        },
+                    ))
             })
             .when(!active, |el| {
                 // On glass, grey text over a see-through layer loses its edges: use full ink
@@ -271,48 +313,125 @@ impl AppView {
                     .map(|el| super::glass::hover_row(el, radius, cx))
             })
             .child(picture.unwrap_or_else(|| {
-                glyph(glyph_name)
-                    .size(px(17.))
-                    .text_color(if active { p.accent } else { p.ink_3 })
-                    .into_any_element()
+                let icon = glyph(glyph_name)
+                    .size(px(if playlist { 16. } else { 18. }))
+                    .text_color(if active { p.accent } else { p.ink_2 });
+                if playlist {
+                    div()
+                        .size(px(28.))
+                        .flex_shrink_0()
+                        .rounded(px(7.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(p.ink.opacity(0.065))
+                        .child(icon)
+                        .into_any_element()
+                } else {
+                    icon.into_any_element()
+                }
             }))
             .child(div().flex_1().min_w_0().truncate().child(name.into()))
+            .children(count.map(|count| {
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .text_color(p.ink_2)
+                    .child(count)
+            }))
             .on_click(
                 cx.listener(move |this, _, window, cx| this.navigate(page.clone(), window, cx)),
             )
     }
 
-    fn section(&self, label: &'static str, cx: &App) -> Div {
-        // On the strip, a group starts with a thin line instead of its name.
+    pub(super) fn toggle_sidebar_group(&mut self, group: Group, cx: &mut Context<Self>) {
+        let index = group as usize;
+        let mut next = self.sidebar_collapsed;
+        next[index] = !next[index];
+        match self.library.set_json(SIDEBAR_GROUPS, &next) {
+            Ok(_) => self.sidebar_collapsed = next,
+            Err(error) => self.fail(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn section(&self, group: Group, cx: &mut Context<Self>) -> Div {
+        let p = pal(cx);
         if self.settings.layout.sidebar_hidden {
             return div()
                 .flex_shrink_0()
                 .mx(px(14.))
                 .my_2()
                 .h(px(1.))
-                .bg(pal(cx).line_soft);
+                .bg(p.line_soft);
         }
+        let label = match group {
+            Group::Library => "Library",
+            Group::Collections => "Collections",
+            Group::Playlists => "Playlists",
+        };
+        let index = group as usize;
+        let closed = self.sidebar_collapsed[index];
+        let count = matches!(group, Group::Playlists).then(|| self.playlists.len());
         div()
             .flex_shrink_0()
-            .mt_5()
-            .mb_1()
-            .px_5()
-            .h(px(22.))
+            .mt(px(13.))
+            .mb(px(3.))
+            .pl(px(13.))
+            .h(px(25.))
             .flex()
             .items_center()
-            .text_size(px(10.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(pal(cx).ink_3)
-            .child(label.to_uppercase())
+            .child(
+                div()
+                    .id(("sidebar-group", index))
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.ink_2)
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(p.ink))
+                    .child(
+                        glyph(if closed {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        })
+                        .size(px(14.))
+                        .text_color(if closed {
+                            p.accent
+                        } else {
+                            p.ink_2
+                        }),
+                    )
+                    .child(label)
+                    .children(count.map(|n| {
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(p.ink_3)
+                            .child(n.to_string())
+                    }))
+                    .tooltip(move |window, cx| {
+                        let action = if closed { "Show" } else { "Hide" };
+                        gpui_component::tooltip::Tooltip::new(format!("{action} {label}"))
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_sidebar_group(group, cx);
+                    })),
+            )
     }
 
     /// The Collections heading, with a + to add more collections (Rated, Most played, …).
     fn collections_section(&self, cx: &mut Context<Self>) -> Div {
         if self.settings.layout.sidebar_hidden {
-            return self.section("Collections", cx);
+            return self.section(Group::Collections, cx);
         }
         let p = pal(cx);
-        self.section("Collections", cx)
+        self.section(Group::Collections, cx)
             .group("collections-head")
             .justify_between()
             .pr(px(14.))
@@ -362,6 +481,8 @@ impl AppView {
         // Folding or unfolding (Ctrl+B), it moves from the width it had to the new one.
         let (fold, from, since) = self.sidebar_fold;
         self.sidebar_drawn.set(width);
+        // The icon strip always keeps every destination within reach.
+        let visible = |group: Group| rail || !self.sidebar_collapsed[group as usize];
         let element = div()
             .w(px(width))
             .flex_shrink_0()
@@ -463,7 +584,7 @@ impl AppView {
                             )),
                     )
                     .child(self.nav_item("nav-history", "History", "history", Page::History, cx))
-                    .child(self.section("Library", cx).when(!rail, |el| {
+                    .child(self.section(Group::Library, cx).when(!rail, |el| {
                         el.justify_between().pr(px(12.)).child(
                             icon_button(
                                 "library-tools",
@@ -478,37 +599,41 @@ impl AppView {
                             )),
                         )
                     }))
-                    .child(self.nav_item("nav-songs", "Songs", "songs", Page::Songs, cx))
-                    .child(self.nav_item("nav-albums", "Albums", "albums", Page::Albums, cx))
-                    .child(self.nav_item("nav-artists", "Artists", "artists", Page::Artists, cx))
-                    .child(self.nav_item("nav-folders", "Folders", "folder", Page::Folders, cx))
-                    .child(self.nav_item("nav-sources", "Sources", "server", Page::Sources, cx))
+                    .when(visible(Group::Library), |el| {
+                        el.child(self.nav_item("nav-songs", "Songs", "songs", Page::Songs, cx))
+                        .child(self.nav_item("nav-albums", "Albums", "albums", Page::Albums, cx))
+                        .child(self.nav_item("nav-artists", "Artists", "artists", Page::Artists, cx))
+                        .child(self.nav_item("nav-folders", "Folders", "folder", Page::Folders, cx))
+                        .child(self.nav_item("nav-sources", "Sources", "server", Page::Sources, cx))
+                    })
                     .child(self.collections_section(cx))
-                    .child(self.nav_item(
-                        "nav-recent",
-                        "Recently added",
-                        "recent",
-                        Page::Recent,
-                        cx,
-                    ))
-                    .children(
-                        self.settings
-                            .layout
-                            .collections
-                            .clone()
-                            .into_iter()
-                            .filter_map(|key| {
-                                let &(_, name, icon, _) = super::more_collection(&key)?;
-                                Some(self.nav_item(
-                                    SharedString::from(format!("nav-collection-{key}")),
-                                    name,
-                                    icon,
-                                    Page::Collection(key),
-                                    cx,
-                                ))
-                            })
-                            .collect::<Vec<_>>(),
-                    )
+                    .when(visible(Group::Collections), |el| {
+                        el.child(self.nav_item(
+                            "nav-recent",
+                            "Recently added",
+                            "recent",
+                            Page::Recent,
+                            cx,
+                        ))
+                        .children(
+                            self.settings
+                                .layout
+                                .collections
+                                .clone()
+                                .into_iter()
+                                .filter_map(|key| {
+                                    let &(_, name, icon, _) = super::more_collection(&key)?;
+                                    Some(self.nav_item(
+                                        SharedString::from(format!("nav-collection-{key}")),
+                                        name,
+                                        icon,
+                                        Page::Collection(key),
+                                        cx,
+                                    ))
+                                })
+                                .collect::<Vec<_>>(),
+                        )
+                    })
                     .child(if rail {
                         div()
                             .flex_shrink_0()
@@ -516,7 +641,7 @@ impl AppView {
                             .flex_col()
                             .items_center()
                             .gap_1()
-                            .child(self.section("Playlists", cx).w(px(width - 28.)))
+                            .child(self.section(Group::Playlists, cx).w(px(width - 28.)))
                             .child(
                                 icon_button("new-playlist", "plus", "New playlist")
                                     .small()
@@ -525,7 +650,7 @@ impl AppView {
                                     })),
                             )
                     } else {
-                        self.section("Playlists", cx)
+                        self.section(Group::Playlists, cx)
                             .justify_between()
                             .pr_3()
                             .child(
@@ -563,112 +688,126 @@ impl AppView {
                                     ),
                             )
                     })
-                    .child(
-                        div()
-                            .id("playlists-list")
-                            .flex_shrink_0()
-                            .pb_2()
-                            .when(rail, |el| el.flex().flex_col().gap_1())
-                            .when(self.playlists.is_empty() && !rail, |el| {
-                                el.child(
-                                    faint(
-                                        "Save a search or a set of tracks and it will appear here.",
+                    .when(visible(Group::Playlists), |el| {
+                        el.child(
+                            div()
+                                .id("playlists-list")
+                                .flex_shrink_0()
+                                .pb_2()
+                                .when(rail, |el| el.flex().flex_col().gap_1())
+                                .when(self.playlists.is_empty() && !rail, |el| {
+                                    el.child(
+                                        faint(
+                                            "Save a search or a set of tracks and it will appear here.",
+                                            cx,
+                                        )
+                                        .px_5()
+                                        .py_1()
+                                        .line_height(relative(1.45)),
+                                    )
+                                })
+                                .children(sidebar_lists(&self.playlists, &self.home_pins).map(|playlist| {
+                                    let glyph_name = if playlist.query.is_some() {
+                                        "smart"
+                                    } else {
+                                        "playlist"
+                                    };
+                                    self.nav_entry(
+                                        SharedString::from(format!("playlist-{}", playlist.id)),
+                                        playlist.name.clone(),
+                                        glyph_name,
+                                        self.playlist_icon(
+                                            &playlist.id,
+                                            28.,
+                                            cx,
+                                        ),
+                                        Page::Playlist(playlist.id.clone()),
                                         cx,
                                     )
-                                    .px_5()
-                                    .py_1()
-                                    .line_height(relative(1.45)),
-                                )
-                            })
-                            .children(self.playlists.iter().map(|playlist| {
-                                let glyph_name = if playlist.query.is_some() {
-                                    "smart"
-                                } else {
-                                    "playlist"
-                                };
-                                self.nav_entry(
-                                    SharedString::from(format!("playlist-{}", playlist.id)),
-                                    playlist.name.clone(),
-                                    glyph_name,
-                                    self.playlist_icon(
-                                        &playlist.id,
-                                        if rail { 28. } else { 23. },
-                                        cx,
-                                    ),
-                                    Page::Playlist(playlist.id.clone()),
-                                    cx,
-                                )
-                                .when(!rail, |el| {
-                                    let name = playlist.name.clone();
-                                    el.tooltip(move |window, cx| {
-                                        gpui_component::tooltip::Tooltip::new(name.clone())
-                                            .build(window, cx)
+                                    .when(!rail, |el| {
+                                        let name = playlist.name.clone();
+                                        el.tooltip(move |window, cx| {
+                                            gpui_component::tooltip::Tooltip::new(name.clone())
+                                                .build(window, cx)
+                                        })
+                                        .when(
+                                            self.home_pins.contains(&playlist.id),
+                                            |el| {
+                                                el.child(
+                                                    glyph("pin-fill").size(px(12.)).text_color(p.accent),
+                                                )
+                                            },
+                                        )
                                     })
+                                    // A music server's playlist: a small server icon, as its songs have.
                                     .when(
-                                        self.home_pins.contains(&playlist.id),
+                                        playlist.server.is_some() && self.settings.server_mark && !rail,
                                         |el| {
-                                            el.child(
-                                                glyph("pin").size(px(12.)).text_color(p.accent),
+                                            el.children(
+                                                super::marks::playlist_source(playlist)
+                                                    .and_then(|s| super::marks::mark(Some(&s), 11., cx))
+                                                    .or_else(|| {
+                                                        Some(
+                                                            glyph("server")
+                                                                .flex_shrink_0()
+                                                                .size(px(11.))
+                                                                .text_color(p.ink_3)
+                                                                .into_any_element(),
+                                                        )
+                                                    }),
                                             )
                                         },
                                     )
-                                })
-                                // A music server's playlist: a small server icon, as its songs have.
-                                .when(
-                                    playlist.server.is_some() && self.settings.server_mark && !rail,
-                                    |el| {
-                                        el.children(
-                                            super::marks::playlist_source(playlist)
-                                                .and_then(|s| super::marks::mark(Some(&s), 11., cx))
-                                                .or_else(|| {
-                                                    Some(
-                                                        glyph("server")
-                                                            .flex_shrink_0()
-                                                            .size(px(11.))
-                                                            .text_color(p.ink_3)
-                                                            .into_any_element(),
-                                                    )
-                                                }),
-                                        )
-                                    },
-                                )
-                                .on_mouse_down(MouseButton::Right, {
-                                    let id = playlist.id.clone();
-                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                        this.open_playlist_menu(id.clone(), event.position, cx)
-                                    })
-                                })
-                                // Songs dropped on it are added; not on a smart playlist, nor
-                                // one read-only on its server.
-                                .when(
-                                    super::playlist_saves::takes_songs(playlist),
-                                    |el| {
+                                    .on_mouse_down(MouseButton::Right, {
                                         let id = playlist.id.clone();
-                                        el.drag_over::<super::flow::DraggedTracks>(
-                                            move |s, _, _, _| s.bg(p.accent_soft),
-                                        )
-                                        .on_drop(cx.listener(
-                                            move |this,
-                                                  dragged: &super::flow::DraggedTracks,
-                                                  _,
-                                                  cx| {
-                                                let tracks = this
-                                                    .library
-                                                    .tracks_by_ids(&dragged.ids)
-                                                    .unwrap_or_default();
-                                                this.add_to_playlist(&id, tracks);
-                                                cx.notify();
-                                            },
-                                        ))
-                                    },
-                                )
-                            })),
-                    ),
+                                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                            this.open_playlist_menu(id.clone(), event.position, cx)
+                                        })
+                                    })
+                                    // Songs dropped on it are added; not on a smart playlist, nor
+                                    // one read-only on its server.
+                                    .when(
+                                        super::playlist_saves::takes_songs(playlist),
+                                        |el| {
+                                            let id = playlist.id.clone();
+                                            el.drag_over::<super::flow::DraggedTracks>(
+                                                move |s, _, _, _| s.bg(p.accent_soft),
+                                            )
+                                            .on_drop(cx.listener(
+                                                move |this,
+                                                      dragged: &super::flow::DraggedTracks,
+                                                      _,
+                                                      cx| {
+                                                    let tracks = this
+                                                        .library
+                                                        .tracks_by_ids(&dragged.ids)
+                                                        .unwrap_or_default();
+                                                    this.add_to_playlist(&id, tracks);
+                                                    cx.notify();
+                                                },
+                                            ))
+                                        },
+                                    )
+                                })),
+                        )
+                    }),
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .py_2()
+                    .relative()
                     .when(rail, |el| el.flex().flex_col().gap_1())
+                    .when(pane, |el| {
+                        let tint = super::glass::sidebar_fill(&p);
+                        el.child(div().absolute().top(px(-15.)).left_0().right_0().h(px(16.))
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(tint.opacity(0.), 0.),
+                                linear_color_stop(tint, 1.),
+                            )))
+                    })
+                    .child(div().mx(px(16.)).h(px(1.)).mb(px(6.)).bg(p.line_soft))
                     .when_some(self.scan.as_ref().filter(|_| rail), |el, scan| {
                         let cancel = self.cancel.clone();
                         let busy = if scan.scanned == 0 {
@@ -2315,7 +2454,18 @@ fn rail_item(
         // Windows and Linux glass: a light capsule marks the page, as in the sidebar's rows.
         .when(p.glass, |el| {
             el.rounded_full()
-                .when(active, |el| el.bg(super::glass::capsule(&p, false)))
+                .when(active, |el| {
+                    el.bg(selection(&p)).child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(13.))
+                            .h(px(14.))
+                            .w(px(3.))
+                            .rounded_full()
+                            .bg(p.accent),
+                    )
+                })
                 .when(!active, |el| {
                     el.active(move |s| s.bg(super::glass::press_fill(&p)))
                         .map(|el| super::glass::hover_row(el, 20., cx))
@@ -2355,4 +2505,26 @@ fn rail_item(
         .tooltip(move |window, cx| {
             gpui_component::tooltip::Tooltip::new(super::widgets::keys(&name)).build(window, cx)
         })
+}
+
+#[cfg(test)]
+mod sidebar_tests {
+    use super::sidebar_lists;
+    use needle_core::model::Playlist;
+
+    #[test]
+    fn pins_lead_the_sidebar_without_reordering_the_library() {
+        let lists = ["a", "b", "c", "d"].map(|id| Playlist {
+            id: id.into(),
+            ..Default::default()
+        });
+        let pins = ["c", "missing", "b", "c"].map(String::from);
+        let order = |pins: &[String]| {
+            sidebar_lists(&lists, pins)
+                .map(|list| list.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&pins), ["c", "b", "a", "d"]);
+        assert_eq!(order(&[]), ["a", "b", "c", "d"]);
+    }
 }

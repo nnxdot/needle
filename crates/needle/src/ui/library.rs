@@ -225,8 +225,20 @@ impl AppView {
             Page::Artist(ref name) => self.artist_page(name, width, window, cx),
             _ => self.collection(width, window, cx).into_any_element(),
         };
-        // A new page shows at once: it is opened too often to wait for a fade.
+        // Content is visible and interactive on the first frame. Move the sheet's
+        // contents only on navigation, never on a search edit, scroll or refresh.
+        let arrival = self
+            .page_arrival
+            .filter(|_| motion::enabled(cx))
+            .map_or(1., |at| (at.elapsed().as_secs_f32() / 0.18).min(1.));
         let page = div()
+            .when(arrival < 1., |el| {
+                window.request_animation_frame();
+                let remaining = 1. - motion::ease_out(arrival);
+                el.relative()
+                    .top(px(5. * remaining))
+                    .opacity(1. - 0.16 * remaining)
+            })
             .flex_1()
             .min_w_0()
             .h_full()

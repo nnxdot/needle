@@ -360,6 +360,19 @@ mod sleeve_tests {
     use super::{selected_look, sleeve_defaults};
 
     #[test]
+    fn default_cover_is_immersive_and_an_explicit_opt_out_survives() {
+        use needle_core::model::Settings;
+        let fresh: Settings = serde_json::from_str("{}").unwrap();
+        assert!(fresh.immersive_cover);
+        assert_eq!(fresh.big_look, "cover");
+        let (vinyl, _) = sleeve_defaults(None, None, None, fresh.immersive_cover);
+        assert_eq!(selected_look("cover", vinyl, false), "cover");
+        let saved: Settings =
+            serde_json::from_value(serde_json::json!({"immersive_cover":false})).unwrap();
+        assert!(!saved.immersive_cover);
+    }
+
+    #[test]
     fn vinyl_requires_a_choice_and_leaves_library_art_alone() {
         assert_eq!(sleeve_defaults(None, None, None, false), (false, true));
         assert_eq!(
