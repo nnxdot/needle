@@ -577,11 +577,13 @@ impl AppView {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_end()
                             .gap_4()
                             .child(
                                 div()
-                                    .flex_1()
+                                    .flex_grow()
+                                    .flex_basis(px(390.))
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
@@ -601,7 +603,7 @@ impl AppView {
                                 }
                             })),
                     )
-                    .children(self.health_cards(cx))
+                    .children(self.health_cards(width, cx))
                     .child(body),
             )
             .into_any_element()
@@ -609,7 +611,16 @@ impl AppView {
 
     /// The overview's cards: what is wrong, how much, and what a click does (opens its tool,
     /// shows the songs, or fixes them).
-    fn health_cards(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn health_cards(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
+        let inner = (width - 48.).max(200.);
+        let cols = if inner >= 840. {
+            4.
+        } else if inner >= 384. {
+            2.
+        } else {
+            1.
+        };
+        let card_width = ((inner - 12. * (cols - 1.)) / cols).floor();
         let h = self.doctor.health.clone()?;
         if h.songs == 0 {
             return None;
@@ -626,8 +637,8 @@ impl AppView {
             cards.push(
                 div()
                     .id(id)
-                    .w(px(220.))
-                    .p_4()
+                    .w(px(card_width))
+                    .p_3()
                     .rounded(px(super::glass::MEDIUM))
                     .bg(p.raised)
                     .cursor_pointer()
@@ -643,7 +654,7 @@ impl AppView {
                             .child(glyph(icon).size(px(16.)).text_color(p.accent))
                             .child(div().text_size(px(12.)).text_color(p.accent).child(action)),
                     )
-                    .child(display(number.to_string(), 24.))
+                    .child(display(super::widgets::count(number), 24.))
                     .child(meta(label.to_string(), cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         on(this, window, cx);
@@ -770,8 +781,8 @@ impl AppView {
                 .gap_3()
                 .child(
                     div()
-                        .w(px(520.))
-                        .h(px(6.))
+                        .w_full()
+                        .h(px(5.))
                         .rounded_full()
                         .bg(p.line_soft)
                         .child(
@@ -1654,7 +1665,7 @@ fn health_summary(health: Option<&doctor::Health>) -> String {
         Some(h) if h.songs == 0 => "Your library is empty.".into(),
         Some(h) if h.fine == h.songs => format!("All {} songs are in good shape.", h.songs),
         Some(h) => format!(
-            "{:.0}% of your songs are in good shape. The cards show what is left; click one to fix it.",
+            "{:.0}% of songs passed every check. Choose a category to review the rest.",
             h.fine as f32 / h.songs as f32 * 100.
         ),
     }

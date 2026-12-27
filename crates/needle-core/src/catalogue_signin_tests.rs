@@ -169,7 +169,7 @@ fn a_web_sign_in_signs_the_plugins_requests_and_never_shows_its_cookies() {
     // The sign-in. A rest the source asked for before goes with it.
     crate::sources::rest_for_tests(ID, 300);
     let a = sign_in(&host, COOKIES);
-    assert!(a.signed_in && a.sign_in_error.is_none(), "{a:?}");
+    assert!(a.signed_in && a.sign_in_error.is_none());
     assert!(crate::sources::resting(ID).is_none());
     // The account's Home, asked as a browser asks.
     assert_eq!(home_title(&host), "Your mix");
@@ -218,7 +218,7 @@ fn a_web_sign_in_signs_the_plugins_requests_and_never_shows_its_cookies() {
             "FAKEhsid55555xyz",
             hash.as_str(),
         ] {
-            assert!(!text.contains(secret), "{what}: {secret} in {text}");
+            assert!(!text.contains(secret), "Sensitive value found in {what}");
         }
     };
     assert!(error.contains("No song for"), "{error}");
@@ -269,7 +269,7 @@ fn a_web_sign_in_signs_the_plugins_requests_and_never_shows_its_cookies() {
     host.send(PluginEvent::SourceSignOut(ID.into()));
     wait(|| (account().changes > before).then_some(()));
     let a = account();
-    assert!(!a.signed_in && a.sign_in_error.is_none(), "{a:?}");
+    assert!(!a.signed_in && a.sign_in_error.is_none());
     assert!(cache.exists());
     assert_eq!(home_title(&host), "Picks for everyone");
     assert!(last_home().header("cookie").is_none());
@@ -591,7 +591,7 @@ fn a_changed_sign_in_site_signs_the_plugin_out_first() {
     let sentence = "Signed out of Pretend Tube: it now signs in to localhost. Sign in again.";
     wait(|| (account().sign_in_error.as_deref() == Some(sentence)).then_some(()));
     let a = account();
-    assert!(!a.signed_in && a.changes > before, "{a:?}");
+    assert!(!a.signed_in && a.changes > before);
     assert_eq!(a.web_sign_in.unwrap().cookie_site, "https://localhost");
     assert_eq!(
         kept(),

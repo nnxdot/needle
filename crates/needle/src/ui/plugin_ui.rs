@@ -133,6 +133,7 @@ impl AppView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(small_button("plugins-open", "Open plugins folder").on_click(cx.listener(|this, _, _, cx| {
                         let folder = this.plugins.folder().to_path_buf();
@@ -140,6 +141,7 @@ impl AppView {
                     })))
                     .child(small_button("plugins-reload", "Reload").ghost().on_click(cx.listener(|this, _, _, cx| {
                         this.plugins.send(PluginEvent::Reload);
+                        this.load_plugin_history();
                         this.notify("Plugins reloaded.");
                         cx.notify();
                     })))
@@ -158,7 +160,11 @@ impl AppView {
             )
             .children(self.plugin_link_part(cx))
             .when(list.is_empty(), |el| {
-                el.child(meta("No plugins yet. Add the examples, or put a plugin folder in the plugins folder and press Reload.", cx))
+                el.child(div().mt_3().p_5().rounded(px(18.)).bg(p.raised.opacity(0.58)).flex().items_center().gap_4()
+                    .child(super::widgets::glyph("plugin").size(px(28.)).text_color(p.accent))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                        .child(strong("No plugins installed"))
+                        .child(meta("Add from a link or try the examples.",cx).w_full())))
             })
             .children({
                 // Official plugins first, then the ones people added, each under a heading.
@@ -170,7 +176,7 @@ impl AppView {
                 div()
                     .id(("plugin", i))
                     .p_4()
-                    .rounded(px(7.))
+                    .rounded(px(16.))
                     .bg(p.raised.opacity(0.5))
                     .border_1()
                     .border_color(if plugin.error.is_some() { p.danger.opacity(0.4) } else { p.line_soft })
@@ -279,6 +285,7 @@ impl AppView {
                     .when_some(plugin.error.clone(), |el, error| el.child(meta(error, cx).w_full().text_color(p.danger)))
                     .children(self.source_block(&plugin, cx))
                     .children(self.account_part(&plugin, cx))
+                    .children(self.plugin_history(&plugin.manifest.id,cx))
                     .when_some(plugin.update.clone(), |el, version| {
                         let (take, keep) = (plugin.manifest.id.clone(), plugin.manifest.id.clone());
                         el.child(

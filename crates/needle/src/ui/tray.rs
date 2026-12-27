@@ -174,7 +174,7 @@ impl Tray {
                 let _ = clicks.send(Event::Tray(TrayAction::Show));
             }
         }));
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
             let action = match event.id.as_ref() {
                 "show" => TrayAction::Show,
                 "toggle" => TrayAction::Toggle,
@@ -184,7 +184,7 @@ impl Tray {
                 _ => return,
             };
             let _ = sender.send(Event::Tray(action));
-        }));
+        })));
         Ok(Self { icon: tray })
     }
     #[cfg(target_os = "linux")]
@@ -260,6 +260,12 @@ impl AppView {
                 )
             }
             _ => "Needle".to_string(),
+        };
+        #[cfg(feature = "glass-preview")]
+        let title = if self.playback.playing {
+            format!("{title} · Needle Glass Preview")
+        } else {
+            "Needle Glass Preview".to_string()
         };
         if title == self.window_title {
             return;

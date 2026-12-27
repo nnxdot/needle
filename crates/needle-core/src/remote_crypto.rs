@@ -90,10 +90,8 @@ impl Keys {
 }
 
 fn random_nonce() -> [u8; NONCE] {
-    use rand::RngCore;
-    let mut nonce = [0u8; NONCE];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
-    nonce
+    use rand::Rng;
+    rand::rngs::OsRng.r#gen()
 }
 
 /// A request from the phone: its nonce, and the sealed body to send (`nonce || sealed`).

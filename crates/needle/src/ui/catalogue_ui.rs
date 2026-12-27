@@ -731,30 +731,37 @@ fn seed(title: &str, by: &str) -> String {
     format!("{title}{by}")
 }
 
+impl CatState {
+    /// Record the requested text before the debounce. Typing A → AB → A must
+    /// invalidate AB even when the last completed request also read A.
+    pub(super) fn request_search(&mut self, query: &str) -> bool {
+        if query == self.searched {
+            return false;
+        }
+        query.clone_into(&mut self.searched);
+        self.search_gen += 1;
+        self.search.clear();
+        self.waiting.clear();
+        self.expanded.clear();
+        self.answered.clear();
+        self.search_started = None;
+        !query.is_empty()
+    }
+}
+
 impl AppView {
     // ---- Search ----
 
     /// After the search text changed: ask every catalogue source once typing pauses.
     pub(super) fn search_catalogues(&mut self, cx: &mut Context<Self>) {
         let query = self.search_text(cx);
-        if query == self.cat.searched {
-            return;
-        }
-        self.cat.search_gen += 1;
-        self.cat.expanded.clear();
-        self.cat.answered.clear();
-        if query.is_empty() {
-            self.cat.search.clear();
-            self.cat.searched.clear();
-            self.cat.waiting.clear();
-            self.cat.search_started = None;
+        if !self.cat.request_search(&query) {
             return;
         }
         let generation = self.cat.search_gen;
         let (host, sender) = (self.plugins.clone(), self.sender.clone());
         // The placeholders' clock starts when the sources are asked (once typing pauses,
         // `WAIT`): a source out for `PLACE_AFTER` shows its placeholders, a faster one none.
-        self.cat.search_started = None;
         {
             let (host, sender) = (host.clone(), sender.clone());
             std::thread::spawn(move || {
@@ -766,7 +773,7 @@ impl AppView {
             cx.background_executor().timer(WAIT).await;
             let still = this
                 .update(cx, |this, _| {
-                    let still = this.cat.search_gen == generation;
+                    let still = this.page == Page::Search && this.cat.search_gen == generation;
                     if still {
                         this.cat.search_started = Some(std::time::Instant::now());
                     }
@@ -776,7 +783,6 @@ impl AppView {
             if !still {
                 return;
             }
-            let asked = query.clone();
             std::thread::spawn(move || {
                 // Each source answers on its own: a slow one does not hold back the others.
                 for source in searching(&host) {
@@ -792,7 +798,6 @@ impl AppView {
                     });
                 }
             });
-            let _ = this.update(cx, |this, _| this.cat.searched = asked);
             // The placeholders of the sources still out.
             cx.background_executor().timer(PLACE_AFTER).await;
             let _ = this.update(cx, |_, cx| cx.notify());
@@ -3172,6 +3177,22 @@ fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use needle_core::catalogue::CatalogueInfo;
+
+    #[test]
+    fn returning_to_a_previous_query_invalidates_the_intermediate_request() {
+        let mut state = super::CatState::default();
+        assert!(state.request_search("a"));
+        assert!(!state.request_search("a"));
+        assert!(state.request_search("ab"));
+        let pending = state.search_gen;
+        assert!(state.request_search("a"));
+        assert_ne!(pending, state.search_gen);
+        assert_eq!(state.searched, "a");
+        let pending = state.search_gen;
+        assert!(!state.request_search(""));
+        assert_ne!(pending, state.search_gen);
+        assert!(state.request_search("a"));
+    }
 
     #[test]
     fn album_completion_does_not_take_a_namesake() {

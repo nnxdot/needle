@@ -5,9 +5,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Windows preview builds use a separate profile beside the normal library.
+glass-preview = []
+
 [dependencies]
 needle-core = { path = "../needle-core" }
 anyhow = "1"
+open = "5.4.4"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 crossbeam-channel = "0.5"
@@ -59,7 +64,7 @@ needle-am-web = { path = "../needle-am-web" }
 # Also Media Foundation and Direct3D 11: a music video's picture (ui/video_engine.rs).
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Media_MediaFoundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Networking_Connectivity"] }
 windows-core = "0.61"
-tray-icon = "0.25.1"
+tray-icon = "0.27"
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -69,7 +74,7 @@ gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
 # Media keys and the Now Playing panel (MPNowPlayingInfoCenter).
 souvlaki = "0.8"
 # The menu bar icon.
-tray-icon = "0.25.1"
+tray-icon = "0.27"
 
 [dev-dependencies]
 tempfile = "3"

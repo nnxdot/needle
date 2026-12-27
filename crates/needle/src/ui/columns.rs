@@ -148,13 +148,43 @@ fn fixed(album_view: bool) -> f32 {
     }
 }
 
+pub(super) fn table_fits(
+    width: f32,
+    columns: &[ColumnSetting],
+    album_view: bool,
+    compact: bool,
+) -> bool {
+    let parts = fixed(album_view) - if !album_view && compact { 16. } else { 0. };
+    let total = columns.iter().map(|col| col.width + 12.).sum::<f32>();
+    width >= parts + total + TITLE_LEAST
+}
+
 /// Room left beyond the title's minimum.
 pub fn spare(width: f32, columns: &[ColumnSetting]) -> f32 {
     (width - FIXED - columns.iter().map(|c| c.width + 12.).sum::<f32>() - TITLE_ROOM).max(0.)
 }
 
 /// The title's least room in a row: past it, the row scrolls sideways in the card.
-pub const TITLE_LEAST: f32 = TITLE_ROOM;
+pub const TITLE_LEAST: f32 = 134.;
+
+/// A narrow page can tuck away automatic columns without losing the user's
+/// chosen widths or order. Always retain the title and any custom columns.
+fn fit_automatic_columns(
+    columns: &mut Vec<ColumnSetting>,
+    room: f32,
+    sorted: Option<&str>,
+    manual: &[&str],
+) {
+    let used = |cols: &[ColumnSetting]| cols.iter().map(|c| c.width + 12.).sum::<f32>();
+    for key in ["album", "quality", "rating", "time"] {
+        if used(columns) + TITLE_LEAST <= room {
+            break;
+        }
+        if !manual.contains(&key) && !info(key).is_some_and(|col| sorted == Some(col.2)) {
+            columns.retain(|c| c.key != key);
+        }
+    }
+}
 
 /// The room a column's name takes in the header (with its sort arrow).
 fn name_width(key: &str) -> f32 {
@@ -278,6 +308,16 @@ impl AppView {
     /// album pages.
     pub(super) fn visible_columns(&self, width: f32, album_view: bool) -> Vec<ColumnSetting> {
         let needs = self.column_needs();
+        // Check before auto-fitting. Otherwise measuring a label changes its width
+        // and makes it indistinguishable from a column the listener dragged.
+        let manual: Vec<&str> = self
+            .settings
+            .columns
+            .iter()
+            .filter(|c| by_hand(c))
+            .map(|c| c.key.as_str())
+            .collect();
+        let auto = |c: &ColumnSetting| !manual.contains(&c.key.as_str());
         let mut columns: Vec<ColumnSetting> = self
             .settings
             .columns
@@ -301,12 +341,17 @@ impl AppView {
             );
         }
         for c in columns.iter_mut() {
-            if !by_hand(c) && c.key != "rating" {
+            if auto(c) && c.key != "rating" {
                 let need = needs.get(&c.key).copied().unwrap_or(0.);
                 c.width = need.max(name_width(&c.key)).min(cap(&c.key));
             }
         }
-        let fixed = fixed(album_view);
+        let fixed = fixed(album_view)
+            - if !album_view && self.list_row_height() < 50. {
+                16.
+            } else {
+                0.
+            };
         let room = |cols: &[ColumnSetting]| {
             width - fixed - cols.iter().map(|c| c.width + 12.).sum::<f32>()
         };
@@ -319,21 +364,20 @@ impl AppView {
             .copied()
             .unwrap_or(TITLE_ROOM)
             .clamp(TITLE_ROOM, 460.);
-        self.list_measure.title_min.set(title_need);
         let deficit = title_need - room(&columns);
         if deficit > 0. {
             let text = ["album", "album_artist", "genre"];
             let least = |c: &ColumnSetting| name_width(&c.key).max(100.);
             let spare: f32 = columns
                 .iter()
-                .filter(|c| text.contains(&c.key.as_str()) && !by_hand(c))
+                .filter(|c| text.contains(&c.key.as_str()) && auto(c))
                 .map(|c| (c.width - least(c)).max(0.))
                 .sum();
             if spare > 0. {
                 let share = (deficit / spare).min(1.);
                 for c in columns
                     .iter_mut()
-                    .filter(|c| text.contains(&c.key.as_str()) && !by_hand(c))
+                    .filter(|c| text.contains(&c.key.as_str()) && auto(c))
                 {
                     c.width -= (c.width - least(c)).max(0.) * share;
                 }
@@ -342,10 +386,7 @@ impl AppView {
             // Room beyond the title's need: first to the columns their cap cut short (up to
             // their longest value, 480 px at most), then the title takes the rest.
             let mut extra = -deficit;
-            for c in columns
-                .iter_mut()
-                .filter(|c| !by_hand(c) && c.key != "rating")
-            {
+            for c in columns.iter_mut().filter(|c| auto(c) && c.key != "rating") {
                 let need = needs.get(&c.key).copied().unwrap_or(0.).min(480.);
                 if need > c.width && extra > 0. {
                     let more = (need - c.width).min(extra);
@@ -354,6 +395,20 @@ impl AppView {
                 }
             }
         }
+        // Avoid a horizontal scrollbar just to see a favorite or open a row menu.
+        let sorted = match self.sort {
+            Sort::Asc(k) | Sort::Desc(k) => Some(k),
+            Sort::Default if self.by_rating() => Some("rating"),
+            Sort::Default => None,
+        };
+        if width < 810. {
+            fit_automatic_columns(&mut columns, width - fixed, sorted, &manual);
+        }
+        // Keep manually sized columns. A single long title should not push the time and
+        // favorite controls off the edge when the title still has enough room to truncate.
+        self.list_measure
+            .title_min
+            .set(room(&columns).clamp(TITLE_LEAST, title_need));
         columns
     }
 
@@ -677,5 +732,36 @@ impl AppView {
             )
             .with_priority(2),
         )
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::{defaults, fit_automatic_columns, table_fits};
+    #[test]
+    fn fitting_keeps_time_and_honors_the_user_and_sort_order() {
+        let mut cols = defaults();
+        cols[0].width = 195.;
+        fit_automatic_columns(&mut cols, 342., None, &[]);
+        assert_eq!(
+            cols.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(),
+            ["quality", "time"]
+        );
+        assert!(table_fits(650., &cols, false, true));
+        let mut custom = defaults();
+        fit_automatic_columns(&mut custom, 180., Some("format"), &["album"]);
+        assert_eq!(
+            custom.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(),
+            ["album", "quality"]
+        );
+        assert!(!table_fits(380., &custom, false, true));
+    }
+
+    #[test]
+    fn wide_windows_keep_the_full_selection() {
+        let mut cols = defaults();
+        fit_automatic_columns(&mut cols, 890., None, &[]);
+        assert_eq!(cols.len(), 3);
+        assert!(table_fits(1300., &cols, false, false));
     }
 }

@@ -33,8 +33,8 @@ enum Backdrop {
 
 /// A small drawing of Needle's window, `w` wide, on one of the backgrounds: the sidebar,
 /// grey blocks for the page, and the player. Only the background has color.
-fn mini(w: f32, backdrop: Backdrop, p: &Palette) -> Div {
-    let h = (w * 0.6).round();
+fn mini(w: f32, backdrop: Backdrop, p: &Palette, cover: Option<std::path::PathBuf>) -> Div {
+    let h = (w * 0.52).clamp(80., 122.).round();
     let side_w = (w * 0.24).round();
     let pad = (w * 0.05).max(4.);
     let back: Background = match backdrop {
@@ -55,7 +55,7 @@ fn mini(w: f32, backdrop: Backdrop, p: &Palette) -> Div {
         Backdrop::Ambient => hsla(0., 0., 0., 0.2),
         Backdrop::Glass => p.canvas.opacity(0.5),
     };
-    let block = p.ink_3.opacity(0.22);
+    let block = p.ink.opacity(0.12);
     let line = p.ink_3.opacity(0.45);
     // Windows and Linux, Glass and Ambient: the sidebar and the page float as panes. The Mac's
     // glass floats its sidebar only.
@@ -73,6 +73,15 @@ fn mini(w: f32, backdrop: Backdrop, p: &Palette) -> Div {
         .rounded(px(6.))
         .overflow_hidden()
         .bg(back)
+        .when_some(cover, |el, file| {
+            el.child(
+                img(file)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
         .child(
             div()
                 .absolute()
@@ -467,7 +476,13 @@ impl AppView {
                 (t.mode(), t.name.clone(), about)
             }));
         }
-        let cols = if width >= 520. { 4 } else { 2 };
+        let cols = if width >= 704. && looks.len() > 3 {
+            4
+        } else if width >= 478. {
+            3
+        } else {
+            2
+        };
         let card = ((width - GAP * (cols as f32 - 1.)) / cols as f32).floor();
         let mut cards = looks
             .into_iter()
@@ -493,7 +508,7 @@ impl AppView {
                     .mb(px(14.))
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Look"),
+                    .child("Theme"),
             )
             .child(look_rows)
             .child(div().mt(px(14.)).child(self.theme_actions(cx)))
@@ -504,14 +519,22 @@ impl AppView {
         let glass = self.glass_chosen();
         let glass_offered = glass_offered();
         let (allowed, win11) = self.glass_system;
-        let card = ((width - GAP * 3.) / 4.).floor();
+        let cols = if glass_offered { 3.0 } else { 2.0 };
+        let card = ((width - GAP * (cols - 1.)) / cols).floor();
         let picture = card - 12.;
+        let blur = self
+            .playback
+            .current
+            .as_ref()
+            .and_then(|c| c.track.artwork.as_deref())
+            .and_then(|path| self.cached_look(path))
+            .and_then(|look| look.blur);
         let mut backgrounds = vec![
             self.pick(
                 "plain",
                 card,
                 !ambient && !glass,
-                mini(picture, Backdrop::Plain, &p),
+                mini(picture, Backdrop::Plain, &p, None),
                 "Plain",
                 None,
                 |this, _, _| {
@@ -527,7 +550,7 @@ impl AppView {
                 "ambient",
                 card,
                 ambient,
-                mini(picture, Backdrop::Ambient, &p),
+                mini(picture, Backdrop::Ambient, &p, blur),
                 "Ambient",
                 Some("The cover, blurred"),
                 |this, _, _| this.settings.ambient = true,
@@ -556,7 +579,7 @@ impl AppView {
                 "glass",
                 card,
                 glass,
-                mini(picture, Backdrop::Glass, &p),
+                mini(picture, Backdrop::Glass, &p, None),
                 "Glass",
                 Some(about),
                 move |this, _, _| {
@@ -587,11 +610,17 @@ impl AppView {
             format!("{:.0}%", s.grain * 100.)
         };
         page = page
+            .children(self.setting_marker("background", cx))
             .child(self.group_title("Background", cx))
             .child(div().flex().gap(px(GAP)).children(backgrounds))
             .when(glass && !cfg!(target_os = "macos"), |el| {
                 el.child(div().mt(px(8.)).children(self.glass_settings(cx)))
             })
+            .children(self.setting_marker("identity", cx))
+            .child(self.group_title("Home and player", cx))
+            .children(self.collection_style(cx))
+            .children(self.setting_marker("colors", cx))
+            .child(self.group_title("Colors and texture", cx))
             .child(div().mt(px(8.)).child(self.switch_row(
                 "music-colors",
                 "Colors from the music",
@@ -638,6 +667,7 @@ impl AppView {
         let compact = s.layout.row_height < 50.;
         let searchless = s.layout.search_hidden;
         page = page
+            .children(self.setting_marker("layout", cx))
             .child(self.group_title("Layout", cx))
             .child(self.player_buttons_row(cx))
             .child(setting_row(
@@ -678,7 +708,7 @@ impl AppView {
                     compact,
                     (Focus::Roomy, "Roomy"),
                     (Focus::Compact, "Compact"),
-                    |this, second| this.settings.layout.row_height = if second { 36. } else { 58. },
+                    |this, second| this.settings.layout.row_height = if second { 44. } else { 57. },
                     cx,
                 ),
                 cx,
@@ -688,12 +718,12 @@ impl AppView {
                 if cfg!(target_os = "macos") {
                     "In the sidebar, or only with ⌘K."
                 } else {
-                    "In the sidebar, or only with Ctrl+K."
+                    "Show search in the toolbar or sidebar, or use Ctrl+K."
                 },
                 self.sketch_pair(
                     "search",
                     searchless,
-                    (Focus::SearchInSidebar, "Sidebar"),
+                    (Focus::SearchInSidebar, "Visible"),
                     (Focus::SearchPalette, "Ctrl+K"),
                     |this, second| this.settings.layout.search_hidden = second,
                     cx,
@@ -703,11 +733,12 @@ impl AppView {
 
         // While music plays: plain rows.
         page = page
-            .child(self.group_title("While music plays", cx))
+            .children(self.setting_marker("covers",cx))
+            .child(self.group_title("Now playing", cx))
             .child(self.switch_row(
                 "immersive-cover",
                 "Immersive cover",
-                "In the big player, the cover fills the top and melts into its colors.",
+                "Fill the top of Now playing with album art. Choose Silk, Prism or Glow under More → Look in the player.",
                 s.immersive_cover,
                 |this, on, _| this.settings.immersive_cover = on,
                 cx,
@@ -794,7 +825,8 @@ impl AppView {
         let titles = self.font_row(true, cx);
         let text = self.font_row(false, cx);
         page =
-            page.child(self.group_title("Text and motion", cx))
+            page.children(self.setting_marker("fonts", cx))
+                .child(self.group_title("Text and motion", cx))
                 .child(titles)
                 .child(text)
                 .child(self.switch_row(

@@ -32,6 +32,7 @@ import coil3.request.transformations
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -287,7 +288,15 @@ fun CoverBackdrop(path: String?, modifier: Modifier = Modifier, dim: Float = 0.3
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)))
         }
         if (fade) {
-            val fadeBrush = remember(page) { Brush.verticalGradient(0.35f to Color.Transparent, 1f to page) }
+            val fadeBrush = remember(page) {
+                Brush.verticalGradient(
+                    0f to page.copy(alpha = 0f),
+                    0.32f to page.copy(alpha = 0.16f),
+                    0.67f to page.copy(alpha = 0.74f),
+                    0.91f to page.copy(alpha = 0.97f),
+                    1f to page,
+                )
+            }
             Box(Modifier.fillMaxSize().background(fadeBrush))
         }
     }
@@ -350,4 +359,19 @@ class BackdropBlur(private val radius: Float) : coil3.transform.Transformation()
         /** The small picture's width and height, in pixels. */
         const val SIZE = 128
     }
+}
+
+/** A list's colour fades across the first rows, independently of the moving header. */
+internal fun Modifier.collectionGlow(tint: Color, strength: Float = 0.16f, insetTop: Boolean = false): Modifier = drawWithCache {
+    // Inset lists begin below the status bar. Ease in from the page colour
+    // there so the tint meets the title without a stripe above the back button.
+    val brush = Brush.verticalGradient(
+        0f to tint.copy(alpha = if (insetTop) 0f else strength),
+        0.12f to tint.copy(alpha = strength),
+        0.30f to tint.copy(alpha = strength * 0.76f),
+        0.70f to tint.copy(alpha = strength * 0.19f),
+        1f to tint.copy(alpha = 0f),
+        endY = minOf(510.dp.toPx(), size.height).coerceAtLeast(1f),
+    )
+    onDrawBehind { drawRect(brush) }
 }

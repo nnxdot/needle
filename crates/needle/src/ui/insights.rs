@@ -371,8 +371,7 @@ impl AppView {
                                     el.child(
                                         small_button("numbers-find-covers", "Find covers")
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.settings_tab = 2;
-                                                this.navigate(Page::Settings, window, cx);
+                                                this.open_preference("artwork", window, cx);
                                             })),
                                     )
                                 },

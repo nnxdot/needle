@@ -1,10 +1,11 @@
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 mod am_demo;
 mod am_token;
 mod ambient;
 mod appearance;
 mod apple_music;
 mod apple_music_ui;
+mod art_fade;
 mod artist;
 mod artist_photos;
 mod artists_ui;
@@ -16,6 +17,7 @@ mod big_looks;
 mod catalogue_ui;
 mod chrome;
 mod columns;
+mod cover_light;
 mod crate_view;
 mod discord;
 mod doctor;
@@ -45,6 +47,7 @@ mod moving;
 mod music_folders;
 mod now_playing;
 mod pages;
+mod preferences;
 mod palette;
 mod panel;
 mod pickers;
@@ -70,6 +73,7 @@ mod sound;
 mod sources_ui;
 mod speakers;
 mod stems_ui;
+mod studio;
 mod suggest;
 mod tags;
 #[cfg(windows)]
@@ -258,6 +262,7 @@ pub enum Page {
     Artist(String),
     /// The music folders.
     Folders,
+    Sources,
     /// One folder on disk: its subfolders, and every song in it and below it.
     Folder(String),
     Favorites,
@@ -310,6 +315,7 @@ impl Page {
             }
             Self::Artists => "Artists".into(),
             Self::Folders => "Folders".into(),
+            Self::Sources => "Sources".into(),
             Self::Folder(path) => folders::name_of(path),
             Self::Artist(name) => name.clone(),
             Self::Favorites => "Favorites".into(),
@@ -353,6 +359,7 @@ impl Page {
             self,
             Self::Home
                 | Self::Folders
+                | Self::Sources
                 | Self::History
                 | Self::Settings
                 | Self::Sound
@@ -521,6 +528,7 @@ enum Event {
     LoadedMore(u64, usize, Vec<Track>),
     Groups(u64, Vec<library::Group>),
     History(Box<needle_core::history::HistoryStats>, Vec<Listen>, usize),
+    DayListens(chrono::NaiveDate, Result<Vec<Listen>, String>),
     /// The numbers of another range (the listens stay as they are): the range it is for.
     HistoryStats(Box<needle_core::history::HistoryStats>, usize),
     /// The period before a history range (its index): listens, plays, seconds.
@@ -528,6 +536,7 @@ enum Event {
     MoreHistory(usize, Vec<Listen>),
     Look(String, Option<ambient::Look>),
     Home(Box<needle_core::browse::Home>),
+    FolderCards(u64, Result<Vec<folders::FolderCard>, String>),
     Subfolders(String, Vec<needle_core::browse::Subfolder>),
     /// The year story's numbers, and the years with listening.
     YearStory(Box<needle_core::year_story::YearStory>, Vec<i32>),
@@ -607,6 +616,7 @@ enum Event {
     /// Windows made Needle's taskbar button again: its buttons go back on.
     #[cfg(windows)]
     TaskbarCreated,
+    ImportSources(Vec<needle_core::import::Detected>),
     ImportProgress(String),
     Plugin(needle_core::plugins::HostAction),
     Tray(tray::TrayAction),
@@ -620,6 +630,8 @@ enum Event {
         Vec<needle_core::browse::AlbumSummary>,
         Vec<String>,
     ),
+    StemUsage(bool, u64),
+    StemRemoval(&'static str),
     StemsProgress(String, String, f32),
     StemsDone(String, std::result::Result<(), String>),
     ImportPicked(needle_core::import::SourceKind, PathBuf),
@@ -653,6 +665,8 @@ struct TracksSummary {
     rev: u64,
     duration: Option<f64>,
     artists: Option<usize>,
+    artwork_rows: Option<(bool, Vec<usize>)>,
+    playing_row: Option<(String, Option<usize>)>,
 }
 
 pub struct AppView {
@@ -675,6 +689,8 @@ pub struct AppView {
     found_shown: u64,
     found_error: Option<String>,
     find_generation: u64,
+    find_text:String,
+    select_when_found:bool,
     /// Search before typing: what was looked for before, and the genres and decades to browse
     /// (`None` until read).
     search_recent: Vec<needle_core::find::Recent>,
@@ -709,6 +725,14 @@ pub struct AppView {
     /// Albums show as a record crate, not a grid; the record in front, and the wheel's part
     /// turn.
     albums_crate: bool,
+    grid_density: usize,
+    featured_home: bool,
+    player_vinyl: bool,
+    library_sleeves: bool,
+    fixed_amber: bool,
+    home_pins: Vec<String>,
+    sidebar_collapsed: [bool; 3],
+    home_slot: usize,
     crate_index: usize,
     crate_scroll: f32,
     /// Your library's numbers, and the mood map's songs, the spot clicked on it, and where it
@@ -723,6 +747,7 @@ pub struct AppView {
     /// The cloud or bubbles laid out by the core, for the view and order they were asked for.
     genre_art: Option<(usize, bool, std::rc::Rc<needle_core::genre_art::GenreArt>)>,
     page: Page,
+    page_arrival: Option<Instant>,
     back: Vec<Page>,
     /// Pages left by going back, for going forward again (a new page clears it).
     forward: Vec<Page>,
@@ -744,6 +769,7 @@ pub struct AppView {
     history_total: usize,
     history_stats: Option<needle_core::history::HistoryStats>,
     history_range: usize,
+    history_day: Option<chrono::NaiveDate>,
     history_loading: bool,
     selection: Selection,
     /// The track the details panel describes: the last one clicked.
@@ -773,7 +799,7 @@ pub struct AppView {
     group_menu: Option<menus::GroupMenu>,
     /// Folders going into a playlist now (their rows show a small sign meanwhile).
     folders_busy: std::collections::HashSet<String>,
-    collections_menu: Option<(Point<Pixels>, usize)>,
+    collections_menu: Option<(Point<Pixels>, usize, bool)>,
     /// The player's ••• menu: where, its serial, and whether the bar was narrow.
     player_menu: Option<(Point<Pixels>, usize, bool)>,
     header_menu: Option<columns::HeaderMenu>,
@@ -809,6 +835,8 @@ pub struct AppView {
     playlists_reading: std::collections::HashSet<String>,
     playlist_read_failed: Option<(String, String)>,
     settings_tab: usize,
+    setting_target: Option<(preferences::Destination, ScrollAnchor)>,
+    settings_scroll_request: Option<ScrollAnchor>,
     /// Settings cards opened with their arrow (by id).
     settings_open: std::collections::HashSet<&'static str>,
     palette: palette::PaletteState,
@@ -971,6 +999,11 @@ pub struct AppView {
     fade: ambient::Fade,
     /// The whole-window cover glow, fading from one cover to the next.
     glow_fade: ambient::GlowFade,
+    page_light: art_fade::ArtFade,
+    player_light: art_fade::ArtFade,
+    player_cover: art_fade::ArtFade,
+    cover_light: art_fade::ArtFade,
+    cover_style: cover_light::Style,
     /// The film-grain tile, once written (`Some(None)` if it could not be).
     grain_file: Option<Option<PathBuf>>,
     media_keys: Option<media_keys::MediaKeys>,
@@ -978,6 +1011,7 @@ pub struct AppView {
     hotkeys: Option<hotkeys::Hotkeys>,
     /// The action whose keys are being pressed in Settings.
     recording_keys: Option<String>,
+    shortcut_conflict: Option<&'static str>,
     _key_interceptor: Subscription,
     /// Previous, Play/Pause, Next, and Favorite under the taskbar preview.
     #[cfg(windows)]
@@ -987,6 +1021,8 @@ pub struct AppView {
     glass_system: (bool, bool),
     glass_applied: Option<(glass::Material, bool)>,
     home: Option<Box<needle_core::browse::Home>>,
+    folder_load: u64,
+    folder_cards: Option<Vec<folders::FolderCard>>,
     subfolders: Option<(String, Vec<needle_core::browse::Subfolder>)>,
     lyrics: Option<(String, Option<needle_core::media::Lyrics>)>,
     /// Whose the shown lyrics are (an edit saves there).
@@ -1022,6 +1058,7 @@ pub struct AppView {
     page_scroll: ScrollHandle,
     /// The Radio page's songs and covers; `None` while they are first read.
     radio: Option<Result<Box<radio_page::RadioData>, String>>,
+    radio_index: usize,
     /// The open playlist was seen in the library, and whether it is a server's: if it then
     /// goes, its page is left (`leave_gone_playlist`).
     playlist_seen: Option<bool>,
@@ -1065,6 +1102,7 @@ pub struct AppView {
     suggestions: Vec<query::Suggestion>,
     suggestion_active: Option<usize>,
     search_focused: bool,
+    short_search_hint: bool,
     groups: Vec<library::Group>,
     service_status: Option<integrations::ServiceStatus>,
     /// The fanart.tv key in use is the person's own (Settings › Artwork and lyrics).
@@ -1300,7 +1338,11 @@ pub fn run(library: Library, files: Vec<std::path::PathBuf>) -> Result<()> {
                 ..Default::default()
             };
             match cx.open_window(options, move |window, cx| {
-                window.set_window_title("Needle");
+                window.set_window_title(if cfg!(feature = "glass-preview") {
+                    "Needle Glass Preview"
+                } else {
+                    "Needle"
+                });
                 let view = cx.new(|cx| AppView::new(library, window, cx));
                 if !files.is_empty() {
                     let _ = view.read(cx).sender.send(Event::OpenFiles(files));
@@ -1345,12 +1387,30 @@ impl AppView {
             settings.theme = "dark".into();
             settings.ambient = true;
         }
+        let featured_home = library
+            .get_json::<bool>("desktop.featured_home")
+            .ok()
+            .flatten()
+            .unwrap_or(true);
+        let fixed_amber = library
+            .get_json::<bool>("desktop.fixed_amber")
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+        let (player_vinyl, library_sleeves) =
+            big_looks::sleeve_preferences(&library, settings.immersive_cover);
+        let home_pins = library
+            .get_json::<Vec<String>>("desktop.home_pins")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let player = Player::new(library.clone());
+        player.set_queue_undo_enabled(true);
         // Music videos: what this app can do with a picture, and the clock it follows.
         video_ui::start(&player);
         // The player's state holds the saved volume, which saving settings keeps.
         let playback = player.state();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search music, artists, albums or lyrics"));
         let own_font =
             cx.new(|cx| InputState::new(window, cx).placeholder("A font's name, such as Georgia"));
         let own_text_font =
@@ -1451,6 +1511,10 @@ impl AppView {
             cx.intercept_keystrokes(move |event, _, cx| {
                 let _ = view.update(cx, |this, cx| {
                     if this.recording_keys.is_some() {
+                        if this.page != Page::Settings || this.settings_tab != 9 || this.palette.open || this.big || this.immersive {
+                            this.recording_keys = None;
+                            return;
+                        }
                         this.record_hotkey(&event.keystroke, cx);
                         cx.stop_propagation();
                     }
@@ -1515,7 +1579,9 @@ impl AppView {
                         this.remember_search("words", &text);
                     }
                     window.focus(&this.focus);
-                    if this.selection.cursor.is_none() && !this.tracks.is_empty() {
+                    if this.page==Page::Search && this.found_shown!=this.find_generation {
+                        this.select_when_found=true;
+                    } else if this.selection.cursor.is_none() && !this.tracks.is_empty() {
                         this.select_single(0, cx);
                     }
                 }
@@ -1564,6 +1630,7 @@ impl AppView {
             history_total: 0,
             history_stats: None,
             history_range: 1,
+            history_day: None,
             history_loading: false,
             picture_sweep: {
                 // Whether the network is metered, asked of the system now and then; each change
@@ -1581,6 +1648,8 @@ impl AppView {
             found_shown: 0,
             found_error: None,
             find_generation: 0,
+            find_text:String::new(),
+            select_when_found:false,
             search_recent: vec![],
             search_browse: None,
             cat: Default::default(),
@@ -1598,6 +1667,28 @@ impl AppView {
             translation: None,
             visualizer: false,
             albums_crate: false,
+            grid_density: library
+                .get_json::<usize>("desktop.grid_density")
+                .ok()
+                .flatten()
+                .filter(|i| *i < 3)
+                .unwrap_or(1),
+            featured_home,
+            player_vinyl,
+            library_sleeves,
+            fixed_amber,
+            home_pins,
+            sidebar_collapsed: library
+                .get_json(chrome::SIDEBAR_GROUPS)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            cover_style: library
+                .get_json(cover_light::KEY)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            home_slot: 0,
             crate_index: 0,
             crate_scroll: 0.,
             numbers: None,
@@ -1611,6 +1702,7 @@ impl AppView {
             playback,
             settings,
             page: Page::Home,
+            page_arrival: None,
             back: vec![],
             forward: vec![],
             tracks: vec![],
@@ -1658,6 +1750,8 @@ impl AppView {
             playlists_reading: Default::default(),
             playlist_read_failed: None,
             settings_tab: 0,
+            setting_target: None,
+            settings_scroll_request: None,
             settings_open: Default::default(),
             speaker_timing: Default::default(),
             remote: None,
@@ -1765,16 +1859,23 @@ impl AppView {
             looks: Default::default(),
             fade: ambient::Fade::new(pal(cx)),
             glow_fade: ambient::GlowFade::default(),
+            page_light: art_fade::ArtFade::default(),
+            player_light: art_fade::ArtFade::default(),
+            player_cover: art_fade::ArtFade::default(),
+            cover_light: art_fade::ArtFade::default(),
             grain_file: None,
             media_keys,
             hotkeys: Some(hotkeys),
             recording_keys: None,
+            shortcut_conflict: None,
             _key_interceptor: key_interceptor,
             #[cfg(windows)]
             taskbar,
             glass_system: (glass::system_allows_transparency(), glass::windows_11()),
             glass_applied: None,
             home: None,
+            folder_load: 0,
+            folder_cards: None,
             subfolders: None,
             lyrics: None,
             lyrics_owner: String::new(),
@@ -1795,6 +1896,7 @@ impl AppView {
             artist_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
             radio: None,
+            radio_index: 0,
             playlist_seen: None,
             // One for each of Home's rows (it has five at most).
             shelf_handles: Default::default(),
@@ -1814,6 +1916,7 @@ impl AppView {
             suggestions: vec![],
             suggestion_active: None,
             search_focused: false,
+            short_search_hint:false,
             groups: vec![],
             service_status: None,
             fanart_own: false,
@@ -1939,25 +2042,26 @@ impl AppView {
         self.tracks_rev = self.tracks_rev.wrapping_add(1);
     }
 
-    pub(super) fn tracks_duration(&self) -> f64 {
+    fn current_summary(&self) -> std::cell::RefMut<'_, TracksSummary> {
         let mut summary = self.tracks_summary.borrow_mut();
         if summary.rev != self.tracks_rev {
-            summary.rev = self.tracks_rev;
-            summary.duration = None;
-            summary.artists = None;
+            *summary = TracksSummary {
+                rev: self.tracks_rev,
+                ..Default::default()
+            };
         }
+        summary
+    }
+
+    pub(super) fn tracks_duration(&self) -> f64 {
+        let mut summary = self.current_summary();
         *summary
             .duration
             .get_or_insert_with(|| self.tracks.iter().map(|t| t.duration).sum())
     }
 
     pub(super) fn tracks_artist_count(&self) -> usize {
-        let mut summary = self.tracks_summary.borrow_mut();
-        if summary.rev != self.tracks_rev {
-            summary.rev = self.tracks_rev;
-            summary.duration = None;
-            summary.artists = None;
-        }
+        let mut summary = self.current_summary();
         *summary.artists.get_or_insert_with(|| {
             let artists: std::collections::HashSet<String> = self
                 .tracks
@@ -2070,6 +2174,7 @@ impl AppView {
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _slow = bench::Slow::new("poll");
+        self.check_stem_storage();
         #[cfg(debug_assertions)]
         let _part = e2e::Part::new("poll (between frames)");
         // A redraw costs the whole window, so poll asks for one only when something shown
@@ -2281,7 +2386,26 @@ impl AppView {
                 }
                 Event::HistoryStats(..) => {}
                 Event::HistoryBefore(range, before) => self.history_before = Some((range, before)),
+                Event::DayListens(day, result) => {
+                    if self.history_day == Some(day) {
+                        self.history_loading = false;
+                        match result {
+                            Ok(listens) => {
+                                self.history_total = listens.len();
+                                self.history = listens;
+                                self.history_changed();
+                            }
+                            Err(error) => {
+                                self.fail(error);
+                                self.load_history();
+                            }
+                        }
+                    }
+                }
                 Event::History(stats, listens, total) => {
+                    if self.history_day.is_some() {
+                        continue;
+                    }
                     self.history_stats = Some(*stats);
                     self.history = listens;
                     self.history_total = total;
@@ -2321,7 +2445,7 @@ impl AppView {
                         self.load_year_card();
                     }
                 }
-                Event::Found(generation, tab, found) => self.found(generation, tab, found),
+                Event::Found(generation, tab, found) => self.found(generation, tab, found,cx),
                 Event::SearchHome(recent, browse) => self.search_home(recent, browse),
                 Event::FolderPlaylist(folder, result) => {
                     self.folders_busy.remove(&folder);
@@ -2375,10 +2499,19 @@ impl AppView {
                         self.genre_art = Some((view, plays, std::rc::Rc::new(*art)));
                     }
                 }
-                Event::Subfolders(path, list) => self.subfolders = Some((path, list)),
-                Event::YearStory(story, years) => {
-                    self.year_story_loaded(*story, years, window, cx)
+                Event::FolderCards(ticket, result) => {
+                    if self.folder_load == ticket {
+                        match result {
+                            Ok(cards) => self.folder_cards = Some(cards),
+                            Err(error) => {
+                                self.folder_cards.get_or_insert_with(Vec::new);
+                                self.fail(error);
+                            }
+                        }
+                    }
                 }
+                Event::Subfolders(path, list) => self.subfolders = Some((path, list)),
+                Event::YearStory(story, years) => self.year_story_loaded(*story, years, window, cx),
                 Event::YearPicture(png) => self.year_picture_made(png, cx),
                 Event::Doctor(msg) => self.doctor_message(msg),
                 Event::Measured(counts) => {
@@ -2405,18 +2538,39 @@ impl AppView {
                     self.service_status = Some(*status);
                     self.scrobble_summary = summary;
                 }
-                Event::PlaylistArt(art) => self.playlist_art = art,
+                Event::PlaylistArt(art) => {
+                    self.playlist_art = art;
+                    if self.featured_home && self.settings.music_colors {
+                        for id in self.home_pins.clone().into_iter().take(5) {
+                            if let Some(cover) =
+                                self.playlist_art.get(&id).and_then(|v| v.first()).cloned()
+                            {
+                                self.look(&cover);
+                            }
+                        }
+                    }
+                }
+                Event::ImportSources(files) => {
+                    self.import.detecting = false;
+                    self.import.detected = files;
+                }
                 Event::ImportProgress(message) => self.import.busy = Some(message),
                 Event::Plugin(action) => self.plugin_action(action, window, cx),
                 Event::Tray(action) => self.tray_action(action, window, cx),
                 Event::PaletteFound(generation, songs, albums, artists) => {
                     self.palette_found(generation, songs, albums, artists)
                 }
+                Event::StemUsage(model, used) => self.received_stem_usage(model, used),
+                Event::StemRemoval(message) => {
+                    self.refresh_stem_storage();
+                    self.notify(message);
+                }
                 Event::StemsProgress(id, stage, fraction) => {
                     self.stems.job = Some((id, stage, fraction))
                 }
                 Event::StemsDone(id, result) => {
                     self.stems.job = None;
+                    self.refresh_stem_storage();
                     match result {
                         Ok(()) => {
                             let title = self
@@ -2544,6 +2698,9 @@ impl AppView {
                     self.refresh(cx);
                 }
                 Event::MoreHistory(offset, listens) => {
+                    if self.history_day.is_some() {
+                        continue;
+                    }
                     if offset == self.history.len() {
                         self.history.extend(listens);
                         self.history_changed();
@@ -2762,6 +2919,9 @@ impl AppView {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let choice = self.artist_choice();
         let _slow = bench::Slow::new("refresh");
+        if matches!(self.page, Page::Folders | Page::Folder(_)) || (self.page==Page::Settings && self.settings_tab==2) {
+            self.load_folder_cards();
+        }
         if matches!(self.page, Page::Catalogue { .. }) {
             self.load_catalogue_page(cx);
             return;
@@ -2987,6 +3147,14 @@ impl AppView {
     fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let _slow = bench::Slow::new("open");
         self.details_here = false;
+        self.recording_keys = None;
+        self.setting_target = None;
+        self.settings_scroll_request=None;
+        if self.page == Page::Search && page!=Page::Search {
+            self.reset_search_results();
+        }
+        self.page_arrival =
+            (self.page != page && motion::enabled(cx) && !motion::by_key()).then(Instant::now);
         self.page = page;
         self.page_scroll.set_offset(point(px(0.), px(0.)));
         self.pending_scroll = None;
@@ -3034,6 +3202,7 @@ impl AppView {
         }
         if self.page == Page::Settings {
             self.glass_system = (glass::system_allows_transparency(), glass::windows_11());
+            self.load_plugin_history();
             self.list_output_devices();
             self.refresh_services();
         }
@@ -4352,7 +4521,7 @@ impl AppView {
         let backdrop = if self.liquid() {
             div().into_any_element()
         } else {
-            self.page_backdrop(cx)
+            self.page_backdrop(window, cx)
         };
         // macOS Liquid Glass: one surface (the system draws it, under Needle's
         // layer), with the sidebar, the player, and the side panel floating on it;
@@ -4388,13 +4557,14 @@ impl AppView {
                 } else {
                     glass::Lift::Flat
                 };
-                glass::edge(el.rounded(px(glass::MEDIUM)).bg(p.canvas), lift, cx)
+                glass::edge(el.rounded(px(glass::LARGE)).bg(p.canvas), lift, cx)
             })
             .when(floating && !on_glass && !glass_sheet, |el| el.size_full())
             // macOS Liquid Glass: the page is drawn under the glass, so the
             // floating player shows the songs passing beneath it.
             .when(on_glass, |el| el.size_full().under_glass())
             .child(backdrop)
+            .children(self.collection_tint(cx))
             // With the side panel floating over the sheet, the page stops beside it
             // (wide shelves would run on under it).
             .map(|el| {
@@ -4602,6 +4772,16 @@ impl Render for AppView {
         self.update_palette(window, cx);
         self.update_glass(window, cx);
         self.update_album_moving();
+        if self.page == Page::Settings && let Some(anchor)=self.settings_scroll_request.take(){
+            anchor.scroll_to(window,cx);
+            let scroll=self.settings_scroll.clone();
+            window.on_next_frame(move |w,_|{
+                // This scroller lives in a floating sheet below the title bar. GPUI's
+                // anchor origin is local to that sheet, while its viewport is absolute.
+                scroll.set_offset(point(px(0.),scroll.offset().y-scroll.bounds().origin.y));
+                w.refresh();
+            });
+        }
         if self.page == Page::Settings && self.settings_tab == 0 {
             self.sync_timing_sliders(cx);
         }
@@ -4616,6 +4796,12 @@ impl Render for AppView {
         self.show_native_menus(window, cx);
         let p = pal(cx);
         let width = widgets::content_size(window).width;
+        // A full prompt fits in the title bar. The sidebar has less room.
+        let short_hint = !self.settings.layout.sidebar_hidden && (width < px(920.) || self.settings.layout.player_on_top);
+        if short_hint!=self.short_search_hint {
+            self.short_search_hint=short_hint;
+            self.search.update(cx,|s,cx|s.set_placeholder(if short_hint{"Search music"}else{"Search music, artists, albums or lyrics"},window,cx));
+        }
         // Folded, the sidebar is a strip of page icons (see `chrome::RAIL`).
         let sidebar = if self.settings.layout.sidebar_hidden {
             // Or gone altogether, with the compact sidebar turned off in Settings.
@@ -4710,6 +4896,11 @@ impl Render for AppView {
             } else {
                 window.request_animation_frame();
             }
+        }
+        if !self.big && !self.big_moving && !self.immersive {
+            self.player_cover.clear(window, cx);
+            self.cover_light.clear(window, cx);
+            self.player_light.clear(window, cx);
         }
         // The big player grows over the page, under the usual title bar; once open, it fills the
         // window under the title bar, which then carries its buttons. Its contents stay where
@@ -5028,9 +5219,10 @@ impl Render for AppView {
             )
             .children(grain)
             .children(self.toast(cx))
-            .children(self.track_menu(cx))
+            .children(self.menu_scroll_listener(cx))
+            .children(self.track_menu(window, cx))
             .children(self.playlist_menu_view(cx))
-            .children(self.group_menu_view(cx))
+            .children(self.group_menu_view(window, cx))
             .children(self.collections_menu_view(cx))
             .children(self.player_menu_view(cx))
             .children(self.big.then(|| self.big_more_view(window, cx)).flatten())

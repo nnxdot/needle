@@ -400,7 +400,9 @@ impl AppView {
             .current
             .clone()
             .or_else(|| self.last_item.as_ref().map(|(item, _)| item.clone()));
-        let on_picture = (self.settings.immersive_cover && self.big_look() == "cover")
+        let on_picture = (self.settings.immersive_cover
+            && self.big_look() == "cover"
+            && self.player_look() != "vinyl")
             || (self.big_look() == "video" && self.big_opts.video_edge.get());
         div()
             .flex_1()
@@ -577,6 +579,10 @@ impl AppView {
         let favorite = self.hearted(&hearted, rating);
         let heart_track = hearted.clone();
         let title = needle_core::video::shown_title(&track);
+        let album = (!track.album.trim().is_empty()
+            && track.album != title
+            && !needle_core::video::is_video(&track))
+        .then(|| self.album_target(&track));
         let id = hearted.id.clone();
         div()
             .w(px(width))
@@ -600,20 +606,47 @@ impl AppView {
                     // Each artist of the credit opens its own page (the player closes for it).
                     .child(
                         div()
-                            .id("big-artist")
-                            .min_w_0()
-                            .text_size(px(size * 0.53))
-                            .child(self.artist_links(
-                                "big-artist-name",
-                                &track,
-                                track.display_artist().to_string(),
-                                p.ink_2,
-                                cx,
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.big = false;
-                                cx.notify();
-                            })),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .w_full()
+                            .child(
+                                div()
+                                    .id("big-artist")
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_size(px(size * 0.53))
+                                    .child(self.artist_links(
+                                        "big-artist-name",
+                                        &track,
+                                        track.display_artist().to_string(),
+                                        p.ink_2,
+                                        cx,
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.big = false;
+                                        cx.notify();
+                                    })),
+                            )
+                            .when_some(album, |el, page| {
+                                el.child(faint("·", cx)).child(super::chrome::full_text(
+                                    div()
+                                        .id("big-album")
+                                        .min_w_0()
+                                        .truncate()
+                                        .max_w(px(width * 0.38))
+                                        .text_size(px(size * 0.50))
+                                        .text_color(p.ink_2)
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(p.accent))
+                                        .child(track.album.clone())
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.big = false;
+                                            this.navigate(page.clone(), w, cx);
+                                        })),
+                                    track.album.clone(),
+                                ))
+                            }),
                     )
                     // The song waits for the network: one quiet line under its name (DESIGN
                     // part 18), gone when it plays again.
@@ -751,7 +784,16 @@ impl AppView {
         // bitrate after it when the core knows it ("Lossless · 1,411 kbps"). Where the two would
         // not fit between the times, the kbps go, never the format.
         let format = current.filter(|_| self.big_opts.format_chip).and_then(|c| {
-            let badge = super::badge::quality_badge("big-format", &c.track, 10.5, p.ink_2)?;
+            let badge = super::badge::quality_badge("big-format", &c.track, 10.5, p.ink_2)?
+                .cursor_pointer()
+                .hover(|s| s.text_color(p.accent))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_tool(
+                        Tool::Signal,
+                        window.mouse_position() - point(px(0.), px(14.)),
+                        cx,
+                    )
+                }));
             let label = super::badge::level(&c.track).map_or(0, |l| l.label().chars().count());
             let kbps = self
                 .playback
@@ -1354,10 +1396,89 @@ impl AppView {
                         Side::Stems => div()
                             .child(self.stems_view(current, true, cx))
                             .into_any_element(),
-                        _ => self.up_next(cx).into_any_element(),
+                        _ => self
+                            .up_next(height >= 445. && width >= 342., cx)
+                            .into_any_element(),
                     }),
             )
             .into_any_element()
+    }
+
+    pub(super) fn set_player_immersive_cover(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.settings.immersive_cover = checked;
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub(super) fn set_cover_style(
+        &mut self,
+        style: super::cover_light::Style,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cover_style == style {
+            return;
+        }
+        if let Err(error) = self.library.set_json(super::cover_light::KEY, &style) {
+            self.fail(error.to_string());
+        } else {
+            self.cover_style = style;
+        }
+        cx.notify();
+    }
+
+    fn cover_styles(&self, cx: &mut Context<Self>) -> Div {
+        use super::cover_light::Style;
+        let p = pal(cx);
+        let styles = [
+            (
+                Style::Silk,
+                "Silk",
+                "silk",
+                "Flowing light in the colors of this album",
+            ),
+            (
+                Style::Prism,
+                "Prism",
+                "prism",
+                "Refract the artwork through fluted glass",
+            ),
+            (
+                Style::Glow,
+                "Glow",
+                "blend",
+                "Keep the soft, blurred background",
+            ),
+        ];
+        div()
+            .flex()
+            .flex_shrink_0()
+            .gap(px(3.))
+            .p(px(3.))
+            .rounded(px(12.))
+            .bg(p.ink.opacity(0.05))
+            .children(styles.into_iter().map(|(style, name, icon, help)| {
+                let selected = style == self.cover_style;
+                let ink = if selected { p.accent } else { p.ink_2 };
+                div()
+                    .id(("cover-light", style as usize))
+                    .flex_1()
+                    .h(px(29.))
+                    .flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ink)
+                    .when(selected, |el| el.bg(p.accent_soft))
+                    .when(!selected, |el| el.hover(|s| s.bg(p.ink.opacity(0.07))))
+                    .child(glyph(icon).size(px(16.)).text_color(ink))
+                    .child(name)
+                    .tooltip(tip(help))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_cover_style(style, cx)))
+            }))
     }
 
     /// More (the phone's drawing A): the song with its stars; Playlist, Radio, the album, the
@@ -1561,68 +1682,158 @@ impl AppView {
                         ),
                 );
         }
-        // Look: the four looks in one row; while a music video plays, Video first (its own
-        // look, as the old look button had it: leaving it keeps the setting).
-        let look = self.settings.big_look.clone();
-        let video = self.playing_video().is_some();
-        let in_video = self.video_look();
-        let mut choices = vec![];
-        if video {
-            choices.push(("video", "Video"));
-        }
-        choices.extend([
-            ("cover", "Cover"),
-            ("record", "Record"),
-            ("lyrics", "Lyrics"),
-            ("visualizer", "Visualizer"),
-        ]);
-        let looks = div()
-            .p(px(3.))
-            .rounded_full()
-            .bg(p.ink.opacity(0.06))
+        // Use the playing cover to distinguish the sleeve from the full record.
+        // Keep Video separate so a video never squeezes the five music choices.
+        let look = self.player_look();
+        let heading = div()
             .flex()
-            .children(choices.into_iter().map(|(id, name)| {
-                let on = if in_video {
-                    id == "video"
-                } else {
-                    look == id || (id == "cover" && look.is_empty())
+            .items_center()
+            .gap_3()
+            .h(px(24.))
+            .flex_shrink_0()
+            .child(faint("Look", cx).text_size(px(11.5)))
+            .child(div().flex_1())
+            .when(look == "cover", |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(faint("Immersive cover", cx).text_color(p.ink_2))
+                        .child(
+                            gpui_component::switch::Switch::new("player-immersive-cover")
+                                .small()
+                                .checked(self.settings.immersive_cover)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.set_player_immersive_cover(*checked, cx);
+                                })),
+                        ),
+                )
+            })
+            .when(self.playing_video().is_some(), |el| {
+                el.child(
+                    div()
+                        .id("big-look-video")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(if look == "video" { p.accent } else { p.ink_2 })
+                        .when(look == "video", |el| el.bg(p.accent.opacity(0.14)))
+                        .hover(|s| s.bg(p.ink.opacity(0.10)))
+                        .child(glyph("video").size(px(15.)).text_color(if look == "video" {
+                            p.accent
+                        } else {
+                            p.ink_2
+                        }))
+                        .child("Video")
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.choose_player_look("video", cx)),
+                        ),
+                )
+            });
+        let choices = [
+            ("cover", "Cover", "Show the album cover"),
+            (
+                "vinyl",
+                "Vinyl",
+                "Slide a spinning vinyl record out of the cover",
+            ),
+            ("record", "Record", "Show the turntable"),
+            ("lyrics", "Lyrics", "Show lyrics in place of the cover"),
+            ("visualizer", "Visualizer", "Show the visualizer"),
+        ];
+        let looks = div()
+            .flex()
+            .flex_shrink_0()
+            .gap(px(4.))
+            .children(choices.into_iter().map(|(id, name, help)| {
+                let on = look == id;
+                let tone = if on { p.accent_ink } else { p.ink };
+                let sleeve = || super::widgets::artwork_rounded(track.as_ref(), 24., 4., cx);
+                let disc = |size: f32| {
+                    div()
+                        .size(px(size))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(0x1a191b))
+                        .border_1()
+                        .border_color(gpui::white().opacity(0.24))
+                        .child(
+                            div()
+                                .size(px(size * 0.41))
+                                .rounded_full()
+                                .bg(rgb(0xe2b46c))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(div().size(px(2.)).rounded_full().bg(rgb(0x161517))),
+                        )
                 };
-                // Equal cells that never change size: nothing moves under the pointer.
+                let face = match id {
+                    "cover" => sleeve(),
+                    "vinyl" => div()
+                        .relative()
+                        .w(px(40.))
+                        .h(px(24.))
+                        .child(disc(24.).absolute().right_0())
+                        .child(div().absolute().left_0().child(sleeve()))
+                        .into_any_element(),
+                    "record" => disc(26.).into_any_element(),
+                    _ => glyph(if id == "lyrics" { "lyrics" } else { "wave" })
+                        .size(px(23.))
+                        .text_color(tone)
+                        .into_any_element(),
+                };
                 div()
                     .id(SharedString::from(format!("big-look-{id}")))
                     .flex_1()
                     .min_w_0()
-                    .h(px(26.))
+                    .h(px(61.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(if on { p.accent } else { p.ink.opacity(0.10) })
+                    .bg(if on { p.accent } else { p.ink.opacity(0.048) })
                     .flex()
+                    .flex_col()
+                    .gap_1()
                     .items_center()
                     .justify_center()
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .rounded_full()
-                    .text_center()
-                    .text_size(px(12.5))
                     .cursor_pointer()
-                    .when(on, |el| el.bg(p.accent).text_color(p.accent_ink))
-                    .when(!on, |el| {
-                        el.text_color(p.ink_2).hover(|s| s.text_color(p.ink))
-                    })
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if id == "video" {
-                            this.back_to_video_look();
-                        } else {
-                            if this.video_look() {
-                                this.leave_video_look();
-                            }
-                            this.settings.big_look = id.into();
-                            this.persist_settings();
-                        }
-                        cx.notify();
-                    }))
+                    .when(!on, |el| el.hover(|s| s.bg(p.ink.opacity(0.09))))
+                    .child(
+                        div()
+                            .h(px(26.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(face),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(tone)
+                            .font_weight(if on {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .whitespace_nowrap()
+                            .child(name),
+                    )
+                    .tooltip(tip(help))
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose_player_look(id, cx)))
             }));
-        body = body
-            .child(faint("Look", cx).text_size(px(11.5)).pt_1())
-            .child(looks);
+        body = body.child(heading).child(looks);
+        if look == "cover" && self.settings.immersive_cover {
+            body = body.child(self.cover_styles(cx));
+        }
         // The player's rows.
         // Video quality, while a video's picture shows and it offers more than one (DESIGN
         // part 19): its choices open as the song's menu does its playlists.

@@ -12,9 +12,16 @@ struct Options {
 }
 fn main() {
     let options = Options::parse();
-    let directory = options
-        .data_dir
-        .unwrap_or_else(needle_core::database::Library::default_directory);
+    let directory = options.data_dir.unwrap_or_else(|| {
+        let stable = needle_core::database::Library::default_directory();
+        if cfg!(all(feature = "glass-preview", windows)) {
+            stable.with_file_name("GlassPreview")
+        } else if cfg!(all(feature = "glass-preview", target_os = "linux")) {
+            stable.with_file_name("needle-glass-preview")
+        } else {
+            stable
+        }
+    });
     // Needle is already open: give it the files, and let it come to the front.
     if needle_core::instance::hand_over(&directory, &options.files) {
         return;

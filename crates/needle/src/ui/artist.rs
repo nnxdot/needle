@@ -273,12 +273,34 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = pal(cx);
-        let tall = (height * 0.55).clamp(340., 620.);
+
         // A wide picture of them, or their photo.
         let picture = view
             .and_then(|v| v.banner.clone())
             .or_else(|| self.artist_images.get(name).cloned().flatten());
+        // A missing banner is common for local artists. Use their own releases as
+        // a strip above the name, with a shorter header when no artwork is available.
+        let mut art = Vec::new();
+        if picture.is_none() {
+            for path in self.groups.iter().filter_map(|g| g.artwork.as_deref()) {
+                if !art.contains(&path) {
+                    art.push(path);
+                }
+                if art.len() == 7 {
+                    break;
+                }
+            }
+        }
         let logo = view.and_then(|v| v.logo.clone());
+        let tall = if picture.is_some() {
+            (height * 0.48).clamp(306., 540.)
+        } else if !art.is_empty() {
+            (height * 0.41).clamp(292., 420.)
+        } else if logo.is_some() || name.chars().count() > 16 {
+            284.
+        } else {
+            208.
+        };
         let albums = self.groups.len();
         let tracks: usize = self.groups.iter().map(|g| g.tracks).sum();
         // A source's artist: what its source gave (its albums, its singles and EPs); Play and
@@ -329,12 +351,41 @@ impl AppView {
             .w_full()
             .h(px(tall))
             .overflow_hidden()
+            .when(!art.is_empty(), |el| {
+                let n = ((width / 162.).round() as usize).clamp(1, art.len());
+                let edge = (width / n as f32).ceil();
+                let h = tall - 62.;
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .overflow_hidden()
+                        .h(px(h))
+                        .children(art.into_iter().take(n).map(|path| {
+                            div().flex_none().h_full().w(px(edge)).when_some(
+                                super::thumbs::for_size(path, 380.),
+                                |el, file| {
+                                    el.child(img(file).size_full().object_fit(ObjectFit::Cover))
+                                },
+                            )
+                        })),
+                )
+                .child(div().absolute().inset_0().h(px(h)).bg(linear_gradient(
+                    180.,
+                    linear_color_stop(p.canvas.opacity(0.08), 0.),
+                    linear_color_stop(p.canvas, 0.95),
+                )))
+            })
             .when_some(picture, |el, path| {
                 el.child(
                     img(PathBuf::from(path))
                         .absolute()
-                        .inset_0()
-                        .size_full()
+                        .left_0()
+                        .top_0()
+                        .w_full()
+                        // Favor the upper part of the picture when a wide viewport crops it.
+                        .h(px((width * 0.56).clamp(tall, tall * 1.4)))
                         .object_fit(ObjectFit::Cover),
                 )
             })
@@ -345,7 +396,7 @@ impl AppView {
                     .left_0()
                     .right_0()
                     .bottom_0()
-                    .h(relative(0.62))
+                    .h(relative(0.78))
                     .bg(linear_gradient(
                         180.,
                         linear_color_stop(p.canvas.opacity(0.), 0.),
@@ -715,10 +766,7 @@ impl AppView {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let gap = 22.;
-        let inner = (width - 48.).max(200.);
-        let columns = ((inner + gap) / (172. + gap)).floor().max(1.) as usize;
-        let tile = (inner - gap * (columns as f32 - 1.)) / columns as f32;
+        let (columns, tile, gap) = super::library::cover_grid(width, self.grid_density);
         let mut grid = div().flex().flex_col().gap(px(26.));
         for start in (0..groups.len()).step_by(columns) {
             let end = (start + columns).min(groups.len());

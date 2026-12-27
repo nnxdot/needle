@@ -1,6 +1,12 @@
 package fyi.nnx.needle.m3e.library
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.Color
+import fyi.nnx.needle.m3e.LocalArtwork
+import fyi.nnx.needle.m3e.rememberCoverScheme
+import fyi.nnx.needle.ui.collectionGlow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
@@ -36,7 +42,16 @@ fun RecentlyAddedScreen() {
 fun SongsPage(title: String, songs: List<Song>?, loading: Boolean, empty: String, subtitle: String? = null) {
     val list = songs.orEmpty()
     val playing = rememberPlayingId()
-    M3Page(title, subtitle = subtitle ?: songs?.takeIf { it.isNotEmpty() }?.let { songsAndLength(it) }) { padding ->
+    val policy = LocalArtwork.current
+    val art = if (policy.covers && !policy.custom) list.asSequence().take(32).firstNotNullOfOrNull { it.artwork } else null
+    val tint = rememberCoverScheme(art)?.primary
+    val base = MaterialTheme.colorScheme.background
+    M3Page(
+        title,
+        modifier = if (tint != null) Modifier.background(base).collectionGlow(tint) else Modifier,
+        containerColor = if (tint != null) Color.Transparent else base,
+        subtitle = subtitle ?: songs?.takeIf { it.isNotEmpty() }?.let { songsAndLength(it) },
+    ) { padding ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
             if (list.isNotEmpty()) item(key = "play") { PlayShuffle({ playSongs(list.map { it.id }) }, { playSongs(list.map { it.id }.shuffled()) }) }
             if (loading) items(8) { RowPlaceholder() }

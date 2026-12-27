@@ -113,7 +113,7 @@ func litText(_ text: String, _ words: [String]) -> AttributedString {
 }
 
 /// The Search page: what typing in search finds on a page that is not a list. Before typing:
-/// Recent, Rules, and Browse (genres or decades). While typing: chips (All, Songs, Albums, Artists,
+/// Recent and Browse (genres or decades). While typing: chips (All, Songs, Albums, Artists,
 /// Lyrics, each with its count) that stay at the top, and under All the top result, Songs,
 /// Albums, Artists, and the lines of lyrics that hold the words.
 struct SearchPage: View {
@@ -226,7 +226,6 @@ struct SearchPage: View {
     private func content(_ query: String) -> some View {
         if query.isEmpty {
             if !recent.isEmpty { recentSection }
-            rules
             if !genres.isEmpty || !decades.isEmpty { browse }
         } else if let error {
             Text(error).foregroundStyle(store.colors.danger)
@@ -710,7 +709,6 @@ struct SearchPage: View {
         .frame(maxWidth: .infinity)
         .padding(.top, 24)
         .accessibilityElement(children: .combine)
-        rules
         if !recent.isEmpty { recentSection }
     }
 

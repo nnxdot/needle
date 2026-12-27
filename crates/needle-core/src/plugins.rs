@@ -4332,7 +4332,7 @@ name = \"Mine\"
 
     /// A pretend Subsonic server on this computer: it checks the salted password, lists two
     /// songs, streams a WAV, and records every request.
-    fn fake_subsonic(password: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    fn fake_subsonic(password: &str) -> (String, Arc<Mutex<Vec<String>>>) {
         fake_subsonic_with(password, 0, false)
     }
 
@@ -4341,11 +4341,12 @@ name = \"Mine\"
     /// With `albums_only`, it finds nothing for an empty search (as Ampache does) and lists
     /// its songs through albums instead.
     fn fake_subsonic_with(
-        password: &'static str,
+        password: &str,
         filler: usize,
         albums_only: bool,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Write};
+        let password = password.to_owned();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -4394,8 +4395,8 @@ name = \"Mine\"
                         .unwrap_or_default()
                         .to_string()
                 };
-                let authorised = param("t")
-                    == format!("{:x}", md5::compute(format!("{password}{}", param("s"))));
+                let authorised =
+                    param("t") == crate::subsonic::legacy_token(&password, &param("s"));
                 let ok = |body: &str| {
                     format!(
                         "{{\"subsonic-response\":{{\"status\":\"ok\",\"version\":\"1.16.1\"{body}}}}}"
@@ -4529,7 +4530,8 @@ name = \"Mine\"
 
     #[test]
     fn server_search_is_off_until_switched_on_and_finds_only_songs_not_in_the_library() {
-        let (server, _) = fake_subsonic("hunter2");
+        let password = uuid::Uuid::new_v4().to_string();
+        let (server, _) = fake_subsonic(&password);
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path()).unwrap();
         install_examples(&library).unwrap();
@@ -4554,7 +4556,7 @@ name = \"Mine\"
             fields: [
                 ("server".to_string(), format!("{server}/")),
                 ("username".to_string(), "willow".to_string()),
-                ("password".to_string(), "hunter2".to_string()),
+                ("password".to_string(), password.clone()),
             ]
             .into(),
         });
@@ -4604,7 +4606,8 @@ name = \"Mine\"
     /// picture changes on the server), not the song's, whose small copy the server keeps.
     #[test]
     fn server_covers_follow_the_albums_own_cover_id() {
-        let (server, _) = fake_subsonic("hunter2");
+        let password = uuid::Uuid::new_v4().to_string();
+        let (server, _) = fake_subsonic(&password);
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path()).unwrap();
         library
@@ -4613,7 +4616,7 @@ name = \"Mine\"
                 &serde_json::json!({ "server": server, "username": "willow" }),
             )
             .unwrap();
-        crate::secrets::plugin::set(crate::subsonic::ID, "password", "hunter2").unwrap();
+        crate::secrets::plugin::set(crate::subsonic::ID, "password", &password).unwrap();
         let songs = crate::subsonic::Subsonic::new(library).songs(0).unwrap();
         assert_eq!(songs.len(), 2);
         for song in &songs {
@@ -4626,7 +4629,8 @@ name = \"Mine\"
     /// and kept when it moves; a still one is remembered as still and not asked for again.
     #[test]
     fn a_server_albums_moving_cover_is_fetched_once() {
-        let (server, requests) = fake_subsonic("hunter2");
+        let password = uuid::Uuid::new_v4().to_string();
+        let (server, requests) = fake_subsonic(&password);
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path()).unwrap();
         library
@@ -4635,7 +4639,7 @@ name = \"Mine\"
                 &serde_json::json!({ "server": server, "username": "willow" }),
             )
             .unwrap();
-        crate::secrets::plugin::set(crate::subsonic::ID, "password", "hunter2").unwrap();
+        crate::secrets::plugin::set(crate::subsonic::ID, "password", &password).unwrap();
         let song = |id: &str, album: &str| crate::model::Track {
             path: format!("source://subsonic/{id}"),
             album: album.into(),
@@ -4682,7 +4686,8 @@ name = \"Mine\"
 
     #[test]
     fn subsonic_songs_sync_stream_and_count_on_the_server() {
-        let (server, requests) = fake_subsonic("hunter2");
+        let password = uuid::Uuid::new_v4().to_string();
+        let (server, requests) = fake_subsonic(&password);
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path()).unwrap();
         install_examples(&library).unwrap();
@@ -4717,7 +4722,7 @@ name = \"Mine\"
             fields: [
                 ("server".to_string(), "127.0.0.1:9".to_string()),
                 ("username".to_string(), "willow".to_string()),
-                ("password".to_string(), "hunter2".to_string()),
+                ("password".to_string(), password.clone()),
             ]
             .into(),
         });
@@ -4733,7 +4738,7 @@ name = \"Mine\"
             fields: [
                 ("server".to_string(), format!("{server}/other")),
                 ("username".to_string(), "willow".to_string()),
-                ("password".to_string(), "hunter2".to_string()),
+                ("password".to_string(), password.clone()),
             ]
             .into(),
         });
@@ -4755,7 +4760,7 @@ name = \"Mine\"
         assert_eq!(refused, "Wrong username or password");
         assert!(!source().unwrap().signed_in);
 
-        sign_in("hunter2");
+        sign_in(&password);
         let synced = wait(|| source().filter(|s| s.songs == 2 && !s.syncing));
         assert!(synced.signed_in && synced.error.is_none() && synced.synced_at.is_some());
         let tracks = library.search(&crate::sources::rule("subsonic")).unwrap();
@@ -4783,7 +4788,7 @@ name = \"Mine\"
                 .lock()
                 .unwrap()
                 .iter()
-                .all(|r| !r.contains("hunter2"))
+                .all(|r| !r.contains(&password))
         );
 
         // Streaming: samples arrive, and the finished song stays in the cache.
@@ -4859,7 +4864,8 @@ name = \"Mine\"
     /// lookups off.
     #[test]
     fn server_songs_have_the_servers_lyrics() {
-        let (server, _) = fake_subsonic_with("pw", 0, false);
+        let password = uuid::Uuid::new_v4().to_string();
+        let (server, _) = fake_subsonic_with(&password, 0, false);
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path()).unwrap();
         install_examples(&library).unwrap();
@@ -4877,7 +4883,7 @@ name = \"Mine\"
             fields: [
                 ("server".to_string(), server),
                 ("username".to_string(), "mei".to_string()),
-                ("password".to_string(), "pw".to_string()),
+                ("password".to_string(), password.clone()),
             ]
             .into(),
         });
@@ -4906,7 +4912,8 @@ name = \"Mine\"
     /// A server that finds nothing for an empty search (Ampache) is listed album by album.
     #[test]
     fn servers_without_an_empty_search_are_read_by_album() {
-        let (server, requests) = fake_subsonic_with("pw", 0, true);
+        let password = uuid::Uuid::new_v4().to_string();
+        let (server, requests) = fake_subsonic_with(&password, 0, true);
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path()).unwrap();
         install_examples(&library).unwrap();
@@ -4924,7 +4931,7 @@ name = \"Mine\"
             fields: [
                 ("server".to_string(), server),
                 ("username".to_string(), "mei".to_string()),
-                ("password".to_string(), "pw".to_string()),
+                ("password".to_string(), password.clone()),
             ]
             .into(),
         });
@@ -4943,7 +4950,8 @@ name = \"Mine\"
     /// A full page from a real server (250 songs with dozens of fields each) fits in a plugin.
     #[test]
     fn a_full_page_of_server_songs_fits() {
-        let (server, _) = fake_subsonic_with("pw", 248, false);
+        let password = uuid::Uuid::new_v4().to_string();
+        let (server, _) = fake_subsonic_with(&password, 248, false);
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path()).unwrap();
         install_examples(&library).unwrap();
@@ -4961,7 +4969,7 @@ name = \"Mine\"
             fields: [
                 ("server".to_string(), server),
                 ("username".to_string(), "mei".to_string()),
-                ("password".to_string(), "pw".to_string()),
+                ("password".to_string(), password.clone()),
             ]
             .into(),
         });

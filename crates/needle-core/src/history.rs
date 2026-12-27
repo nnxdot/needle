@@ -95,6 +95,14 @@ impl Library {
             .collect::<std::result::Result<_, _>>()?;
         json.iter().map(|s| Ok(serde_json::from_str(s)?)).collect()
     }
+    /// Listens starting in a half-open time interval. A calendar day's two local
+    /// midnight boundaries may be less or more than 24 hours apart.
+    pub fn history_between(&self, start: i64, end: i64) -> Result<Vec<Listen>> {
+        let db = self.connection()?;
+        let mut stmt=db.prepare("SELECT data FROM listens WHERE started_at >= ? AND started_at < ? ORDER BY started_at DESC, id DESC")?;
+        let rows = stmt.query_map(params![start, end], |r| r.get::<_, String>(0))?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
     pub fn history_count(&self) -> Result<usize> {
         Ok(self
             .connection()?
@@ -366,6 +374,12 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(library.history_count().unwrap(), 25);
+        let span = library.history_between(1002, 1005).unwrap();
+        assert_eq!(
+            span.iter().map(|x| x.started_at).collect::<Vec<_>>(),
+            [1004, 1003, 1002]
+        );
+        assert!(library.history_between(1002, 1002).unwrap().is_empty());
         let first = library.history_page(0, 10).unwrap();
         assert_eq!(first.len(), 10);
         assert_eq!(first[0].id, "l24");

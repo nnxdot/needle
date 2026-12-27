@@ -12,7 +12,7 @@ import fyi.nnx.needle.m3e.player.MovingPicture
 import fyi.nnx.needle.NeedleApp
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.lerp
+import fyi.nnx.needle.ui.collectionGlow
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
@@ -61,7 +61,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -104,29 +103,25 @@ fun DetailPage(
         val scheme = MaterialTheme.colorScheme
         val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val folded by remember(state) { derivedStateOf { state.firstVisibleItemIndex > 0 } }
-        Box(Modifier.fillMaxSize().background(scheme.background)) {
-            Box(
-                Modifier.fillMaxWidth().height(top + 420.dp)
-                    .background(Brush.verticalGradient(0f to lerp(scheme.background, scheme.primary, 0.18f), 0.56f to lerp(scheme.background, scheme.primary, 0.08f), 1f to scheme.background)),
-            )
+        Box(Modifier.fillMaxSize().background(scheme.background).collectionGlow(scheme.primary, 0.18f)) {
             LazyColumn(
                 Modifier.fillMaxSize(),
                 state = state,
                 contentPadding = PaddingValues(top = top + 64.dp, bottom = LocalBarRoom.current + 24.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
                 content = content,
             )
+            val shown by animateFloatAsState(if (folded) 1f else 0f, label = "head")
             // The top bar: Back, then (scrolled) the small cover, the name and Play; ⋯ at the end.
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(if (folded) scheme.surfaceContainer else androidx.compose.ui.graphics.Color.Transparent)
+                    .background(scheme.surfaceContainer.copy(alpha = shown))
                     .statusBarsPadding()
                     .height(64.dp)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 nav.backOrNull()?.let { back -> IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } }
-                val shown by animateFloatAsState(if (folded) 1f else 0f, label = "head")
                 Row(
                     Modifier.weight(1f).graphicsLayer { alpha = shown },
                     verticalAlignment = Alignment.CenterVertically,
@@ -207,7 +202,7 @@ private fun HeadWords(title: String, logo: String?, kicker: String?, sub: String
                 onError = { failed = true },
             )
         } else {
-            Text(title, style = MaterialTheme.typography.headlineMedium, textAlign = align, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+            Text(title, style = MaterialTheme.typography.headlineMedium, textAlign = align, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 3.dp).semantics { heading() })
         }
         if (sub != null) {
             val m = if (onSub != null) Modifier.heightIn(min = 32.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).clickable(onClickLabel = "Open", role = androidx.compose.ui.semantics.Role.Button, onClick = onSub).padding(horizontal = 6.dp, vertical = 4.dp) else Modifier

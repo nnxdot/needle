@@ -1,8 +1,8 @@
 use super::{
     AppView, Event, pal,
     widgets::{
-        card, faint, glyph, heading, icon, meta, page_title, row_label, segmented, setting_row,
-        small_button, strong,
+        card, faint, glyph, heading, icon, meta, row_label, segmented, setting_row, small_button,
+        strong,
     },
 };
 use anyhow::Result;
@@ -43,14 +43,16 @@ impl AppView {
             .get(self.settings_tab)
             .is_some_and(|(tab, _)| *tab == title);
         div()
-            .when(!repeat && !first, |el| el.mt_10())
+            .when(!repeat && !first, |el| el.mt(px(26.)))
             .when(repeat, |el| el.mt_1())
             .when(first && !repeat, |el| el.mt(px(8.)))
             .mb_1()
             .flex()
             .flex_col()
             .gap_1()
-            .when(!repeat, |el| el.child(heading(title.to_string())))
+            .when(!repeat, |el| {
+                el.child(heading(title.to_string()).text_size(px(16.)))
+            })
             .when(!description.is_empty(), |el| {
                 el.child(meta(description.to_string(), cx).w_full())
             })
@@ -164,7 +166,8 @@ impl AppView {
             None,
             move |cx| {
                 if seen.is_empty() {
-                    return meta("Needle has not made a secure connection yet.", cx).into_any_element();
+                    return meta("Needle has not made a secure connection yet.", cx)
+                        .into_any_element();
                 }
                 div()
                     .flex()
@@ -710,7 +713,7 @@ impl AppView {
             ("Ctrl + ↑ / ↓", "Volume"),
             ("↑ / ↓, Shift", "Move or extend the selection"),
             ("Enter", "Play the selection"),
-            ("Ctrl + K", "Command palette: go anywhere, do anything"),
+            ("Ctrl + K", "Open the command palette"),
             ("Ctrl + F", "Search"),
             ("Shift + Enter", "Play next"),
             ("Ctrl + Enter", "Add to queue"),
@@ -737,10 +740,10 @@ impl AppView {
         let output_devices = self.expander(
             "output-device",
             "Output device",
-            "Where the music plays.",
+            "Choose where Needle plays audio.",
             Some(
                 meta(device_name, cx)
-                    .max_w(px(220.))
+                    .max_w(px(if width < 825. { 158. } else { 220. }))
                     .truncate()
                     .into_any_element(),
             ),
@@ -789,56 +792,11 @@ impl AppView {
             cx,
         );
         let tab = self.settings_tab;
-        let nav = div()
-            .w(px(188.))
-            .flex_shrink_0()
-            .h_full()
-            .pt_6()
-            .px_3()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .border_r_1()
-            .border_color(p.line_soft)
-            .children(
-                SETTINGS_TABS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (name, icon_name))| {
-                        let active = i == tab;
-                        div()
-                            .id(("settings-tab", i))
-                            .h(px(32.))
-                            .px_3()
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .cursor_pointer()
-                            .text_size(px(13.))
-                            .when(active, |el| {
-                                el.bg(p.raised)
-                                    .text_color(p.ink)
-                                    .font_weight(FontWeight::MEDIUM)
-                            })
-                            .when(!active, |el| {
-                                el.text_color(p.ink_2)
-                                    .hover(|s| s.bg(p.raised.opacity(0.6)).text_color(p.ink))
-                            })
-                            .child(glyph(icon_name).size(px(15.)).text_color(if active {
-                                p.accent
-                            } else {
-                                p.ink_3
-                            }))
-                            .child(*name)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                // Switch sections in place; no page fade, so it doesn't look like a reload.
-                                this.settings_tab = i;
-                                this.settings_scroll.set_offset(point(px(0.), px(0.)));
-                                cx.notify();
-                            }))
-                    }),
-            );
+        let compact = width < 825.;
+        let nav_width = if compact { 64. } else { 202. };
+        let section_width = (width - nav_width - 1.).clamp(320., 836.);
+        let inset = if section_width < 625. { 20. } else { 32. };
+        let nav = self.preferences_rail(compact, nav_width, cx);
         let content = div()
             .id("settings-scroll")
             .flex_1()
@@ -849,16 +807,16 @@ impl AppView {
             .pb(self.foot_room())
             .child(
                 div()
-                    // A width in pixels (720 at most, less beside a narrow window), so every
+                    // A fixed width for a given viewport, so every
                     // section is sized at it. Without one GPUI sizes sections at their narrowest,
                     // counts wrapped paragraphs as one line, and the rows below overlap them.
-                    .w(px((width - 189.).clamp(320., 720.)))
-                    .px_8()
-                    .pt_6()
+                    .w(px(section_width))
+                    .px(px(inset))
+                    .pt(px(if compact{16.}else{22.}))
                     .pb_16()
                     .flex()
                     .flex_col()
-                    .child(page_title(SETTINGS_TABS[tab].0))
+                    .child(self.preferences_heading(section_width-2.*inset,cx))
                     // Playback
                     .when(tab == 0, |el| {
                         el
@@ -868,7 +826,7 @@ impl AppView {
                     .when(super::video_ui::offered(), |el| {
                         el.child(div().mt(px(8.)).child(setting_row(
                             "Low data mode",
-                            "Smaller video pictures, to use less data.",
+                            "Use lower-resolution video to save data.",
                             Switch::new("low-data").checked(needle_core::video_quality::low_data()).on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 if let Err(error) = needle_core::video_quality::set_low_data(&this.library, *checked) {
                                     this.fail(error.to_string());
@@ -881,6 +839,7 @@ impl AppView {
                     })
                     .when(!super::video_ui::offered(), |el| el.child(self.first_title("Sound output")))
                     // Exclusive output is WASAPI's, so Windows only.
+                    .children(self.setting_marker("exclusive",cx))
                     .when(cfg!(windows), |el| el.child(self.rest_wrap(super::resting::Tool::Speakers, setting_row(
                         "Exclusive output",
                         "Each file at its own sample rate. Volume and ReplayGain are bypassed.",
@@ -891,9 +850,11 @@ impl AppView {
                         })),
                         cx,
                     ), cx)))
+                    .children(self.setting_marker("output-device",cx))
                     .child(output_devices)
                     .children(self.speaker_timing_view(cx))
                     .child(self.section_title("Playing", "", cx))
+                    .children(self.setting_marker("gain",cx))
                     .child(setting_row(
                         "ReplayGain",
                         "Evens out loudness using measured or tagged gain, with peak protection.",
@@ -918,9 +879,10 @@ impl AppView {
                         )
                         .into_any_element()
                     }))
+                    .children(self.setting_marker("fade",cx))
                     .child(self.rest_wrap(super::resting::Tool::Crossfade, setting_row(
                         "Crossfade",
-                        "Songs overlap as one ends. Albums stay gapless.",
+                        "Overlap songs in a mix. Albums stay gapless.",
                         segmented(
                             "crossfade",
                             &["Off", "2 s", "4 s", "6 s", "8 s", "12 s"],
@@ -952,9 +914,10 @@ impl AppView {
                         )
                         .into_any_element()
                     }))
+                    .children(self.setting_marker("shuffle",cx))
                     .child(setting_row(
                         "Shuffle stays on",
-                        "As in Spotify: the shuffle button turns shuffle on and off, and the song playing goes on.",
+                        "Keep the current song playing when you toggle shuffle.",
                         Switch::new("shuffle-stays").checked(self.settings.shuffle_stays).on_click(cx.listener(|this, checked: &bool, _, cx| {
                             this.settings.shuffle_stays = *checked;
                             if !*checked && this.playback.shuffle {
@@ -966,6 +929,7 @@ impl AppView {
                         })),
                         cx,
                     ))
+                    .children(self.setting_marker("autoplay",cx))
                     .child({
                         let rule = self.settings.autoplay_query.trim().to_string();
                         let shown = if rule.is_empty() { "Off".to_string() } else { rule };
@@ -1003,6 +967,7 @@ impl AppView {
                             cx,
                         )
                     })
+                    .children(self.setting_marker("remote",cx))
                     .child(self.section_title("Window and phone", "", cx))
                     .child(self.remote_settings(cx))
                     })
@@ -1011,11 +976,11 @@ impl AppView {
                     // Library
                     .when(tab == 2, |el| {
                         el
-                    .child(self.lead_title("Music folders", "Needle watches these folders, and changes files only in Fix my library.", cx))
+                    .child(self.lead_title("Music folders", "Needle scans these folders for new music.", cx))
                     .child(self.music_folders(cx))
                     .child(setting_row(
                         "Forget songs that are gone",
-                        "Check for changes forgets songs whose file was deleted or can no longer be read, instead of keeping them marked missing.",
+                        "Remove missing tracks from the library on rescan. Leave off for removable drives.",
                         Switch::new("forget-missing").checked(self.settings.forget_missing).on_click(cx.listener(|this, checked: &bool, _, cx| {
                             this.settings.forget_missing = *checked;
                             this.persist_settings();
@@ -1023,9 +988,10 @@ impl AppView {
                         })),
                         cx,
                     ))
+                    .children(self.setting_marker("albums",cx))
                     .child(self.section_title("Albums", "Which songs make one album. Your files never change.", cx))
                     .child(setting_row(
-                        "What makes an album",
+                        "Group albums by",
                         if self.settings.album_grouping == "folder" {
                             "Songs in one folder with one album name, when they have no album artist."
                         } else {
@@ -1063,9 +1029,11 @@ impl AppView {
                         })),
                         cx,
                     ))
+                    .children(self.setting_marker("servers",cx))
                     .child(self.section_title("Music servers", "Navidrome and other Subsonic servers, and Apple Music. Their songs show with your own.", cx))
                     .children(self.music_servers(cx))
                     .child(self.apple_music_row(cx))
+                    .children(self.setting_marker("analysis",cx))
                     .child(setting_row(
                         "Measure songs for radio",
                         &match self.measured {
@@ -1082,11 +1050,12 @@ impl AppView {
                     })
                     // Appearance: pictures of each choice (appearance.rs).
                     .when(tab == 3, |el| {
-                        el.child(self.appearance_page((width - 189.).clamp(320., 720.) - 64., cx))
+                        el.child(self.appearance_page(section_width - 2.*inset, cx))
                     })
                     // Artwork and lyrics
                     .when(tab == 2, |el| {
                         el
+                    .children(self.setting_marker("artwork",cx))
                     .child(self.section_title("Artwork and lyrics", "Needle always uses covers, .lrc files, and lyrics tags found with your music.", cx))
                     .child(setting_row(
                         "Look things up online",
@@ -1177,7 +1146,9 @@ impl AppView {
                         el
                     .child(self.lead_title("Needle", "", cx))
                     .child(self.updates_view(cx))
+                    .children(self.setting_marker("connections",cx))
                     .child(self.connections_view(cx))
+                    .children(self.setting_marker("listening",cx))
                     .child(self.section_title("Listening services", "Optional. Nothing is sent until you connect a service and turn it on.", cx))
                     .child(self.services(cx))
                     })
@@ -1201,12 +1172,13 @@ impl AppView {
                     // Data
                     .when(tab == 8, |el| {
                         el
-                    .child(self.section_title("Your data", "History, ratings, and playlists live in one local database.", cx))
-                    .children(self.problems_settings(cx))
+                    .child(self.section_title("Your data", "Keep a local backup or transfer your listening history to another computer.", cx))
+                    .child(self.library_snapshot(cx))
+                    .children(self.setting_marker("backup",cx))
                     .child(setting_row(
                         "Back up the library",
-                        "Saves a consistent copy of the database, including recent changes.",
-                        small_button("backup", "Back up…").on_click(cx.listener(|this, _, _, cx| {
+                        "Save the library database, including your latest changes. Music files stay separate.",
+                        small_button("backup", "Back up…").primary().on_click(cx.listener(|this, _, _, cx| {
                             if !this.can_pick(cx) {
                                 return;
                             }
@@ -1221,6 +1193,7 @@ impl AppView {
                         })),
                         cx,
                     ))
+                    .children(self.setting_marker("playlist",cx))
                     .child(setting_row(
                         "Import a playlist",
                         "Reads an M3U or M3U8 file. Add its music folder first so the tracks can be matched.",
@@ -1239,28 +1212,33 @@ impl AppView {
                         })),
                         cx,
                     ))
+                    .children(self.setting_marker("transfer",cx))
                     .child(
                         card(cx)
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(strong("Move to another computer"))
-                            .child(meta("An encrypted bundle of history, ratings, and playlists, for a computer with the same music.", cx).line_height(relative(1.45)))
+                            .child(row_label("Move to another computer","An encrypted copy of your history, ratings and playlists. Add your music on both computers first.",cx))
                             .child(
                                 div()
                                     .flex()
                                     .gap_2()
-                                    .child(Input::new(&self.sync_phrase).small().flex_1())
+                                    .flex_wrap().items_center()
+                                    .child(div().flex_grow().flex_basis(px(224.)).min_w_0().child(Input::new(&self.sync_phrase).small()))
                                     .child(small_button("sync-export", "Export…").on_click(cx.listener(|this, _, _, cx| this.sync_transfer(true, cx))))
                                     .child(small_button("sync-import", "Import…").ghost().on_click(cx.listener(|this, _, _, cx| this.sync_transfer(false, cx)))),
                             ),
                     )
+                    .children(self.setting_marker("diagnostics",cx))
+                    .child(self.section_title("Diagnostics and help","",cx))
+                    .children(self.problems_settings(cx))
                     })
                     // Keyboard
                     .when(tab == 9, |el| {
                         el
-                    .child(self.lead_title("Shortcuts everywhere", "These work everywhere, even when Needle is in the background.", cx))
+                    .child(self.lead_title("Shortcuts everywhere", "Select a row and press new keys. Esc cancels. Backspace clears the shortcut.", cx))
                     .child(self.global_shortcut_rows(cx))
+                    .children(self.setting_marker("commands",cx))
                     .child(self.section_title("In Needle", "", cx))
                     .child(
                         div().pt_2().flex().flex_col().children(shortcuts.iter().map(|(keys, what)| {
@@ -1290,10 +1268,16 @@ impl AppView {
                         div()
                             .mt_8()
                             .flex()
-                            .flex_col()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
                             .gap_1()
-                            .child(faint(format!("Needle {} · nnx", env!("CARGO_PKG_VERSION")), cx))
-                            .child(faint(format!("Library data: {}", self.library.directory.display()), cx)),
+                            .child(faint(format!("Needle {} · {}", env!("CARGO_PKG_VERSION"),
+                                if cfg!(feature="glass-preview") {super::updates::GLASS_BUILD}else{"nnx"}), cx))
+                            .child(super::widgets::small_button("show-data-folder","Open library data folder")
+                                .ghost().on_click(cx.listener(|this,_,_,cx|{
+                                    this.open_folder(&this.library.directory.clone(),cx);
+                                }))),
                     ),
             );
         div().size_full().flex().child(nav).child(content)
@@ -1423,7 +1407,11 @@ impl AppView {
         } else {
             super::theme::parse_hex(&self.settings.accent_color)
         };
-        let look = super::theme::look(&mode, tint, ambient, cx);
+        let mut look = super::theme::look(&mode, tint, ambient, cx);
+        if self.fixed_amber {
+            look.accent = rgb(if look.dark { 0xe2b46c } else { 0x895008 }).into();
+            look.glow = rgb(0xe2b46c).into();
+        }
         let bar = |w: f32, color: Hsla| div().h(px(4.)).w(px(w)).rounded(px(2.)).bg(color);
         // The window: the back layer, or with Ambient a wash of the music's color behind it all.
         let window_bg = if ambient {
@@ -1444,15 +1432,25 @@ impl AppView {
         } else {
             look.canvas
         };
-        let tile = |shade: f32| {
-            div().size(px(22.)).rounded(px(4.)).bg(linear_gradient(
-                135.,
-                linear_color_stop(look.glow.opacity(0.9), 0.),
-                linear_color_stop(super::motion::mix(look.glow, look.chrome, shade), 1.),
-            ))
+        let covers = self.preview_covers();
+        let edge = ((width - 78.) / 3.).clamp(16., 43.);
+        let tile = |i: usize, shade: f32| {
+            if let Some(file) = covers.get(i) {
+                return super::widgets::cover_rounded(Some(file), "", edge, 4., cx);
+            }
+            div()
+                .size(px(edge))
+                .rounded(px(4.))
+                .bg(linear_gradient(
+                    135.,
+                    linear_color_stop(look.glow.opacity(0.9), 0.),
+                    linear_color_stop(super::motion::mix(look.glow, look.chrome, shade), 1.),
+                ))
+                .into_any_element()
         };
         div()
             .id(SharedString::from(format!("theme-{mode}")))
+            .hover(|el| el.opacity(0.88))
             .relative()
             .w(px(width))
             .flex_shrink_0()
@@ -1463,7 +1461,7 @@ impl AppView {
             .child(
                 div()
                     .w(px(width))
-                    .h(px((width * 0.63).round()))
+                    .h(px((width * 0.59).clamp(102., 143.).round()))
                     .rounded(px(10.))
                     .border_2()
                     .border_color(if active { p.accent } else { p.line })
@@ -1502,11 +1500,33 @@ impl AppView {
                                     .mt(px(3.))
                                     .flex()
                                     .gap(px(5.))
-                                    .child(tile(0.3))
-                                    .child(tile(0.6))
-                                    .child(tile(0.45)),
+                                    .child(tile(0, 0.3))
+                                    .child(tile(1, 0.6))
+                                    .child(tile(2, 0.45)),
                             )
-                            .child(div().h(px(9.)).w(px(30.)).rounded(px(4.)).bg(look.accent)),
+                            .child(
+                                div()
+                                    .mt_auto()
+                                    .h(px(12.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .child(div().size(px(10.)).rounded_full().bg(look.accent))
+                                    .child(
+                                        div()
+                                            .h(px(3.))
+                                            .flex_1()
+                                            .rounded_full()
+                                            .bg(look.ink_3.opacity(0.26))
+                                            .child(
+                                                div()
+                                                    .h_full()
+                                                    .w(relative(0.45))
+                                                    .rounded_full()
+                                                    .bg(look.accent),
+                                            ),
+                                    ),
+                            ),
                     ),
             )
             .child(
@@ -1515,7 +1535,14 @@ impl AppView {
                     .truncate()
                     .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
                     .text_color(if active { p.ink } else { p.ink_2 })
-                    .child(name),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .when(active, |el| {
+                        el.child(glyph("check").size(px(14.)).text_color(p.accent))
+                    }),
             )
             .child(
                 div()
@@ -1527,6 +1554,74 @@ impl AppView {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.choose_look(&mode, window, cx);
             }))
+    }
+
+    pub(super) fn collection_style(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = vec![];
+        rows.push(
+            setting_row(
+                "Needle amber",
+                "Keep controls amber as album colors change.",
+                Switch::new("fixed-amber")
+                    .checked(self.fixed_amber)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.fixed_amber = *checked;
+                        let _ = this.library.set_json("desktop.fixed_amber", checked);
+                        cx.notify();
+                    })),
+                cx,
+            )
+            .into_any_element(),
+        );
+        rows.push(
+            setting_row(
+                "Featured cover on Home",
+                "Pin playlists from their menu, or show a recent album.",
+                Switch::new("featured-home")
+                    .checked(self.featured_home)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.featured_home = *checked;
+                        let _ = this.library.set_json("desktop.featured_home", checked);
+                        cx.notify();
+                    })),
+                cx,
+            )
+            .into_any_element(),
+        );
+        rows.push(
+            setting_row(
+                "Vinyl sleeve",
+                "Use Vinyl in Now playing. Turn it off to return to Cover.",
+                Switch::new("sleeve-cover")
+                    .checked(self.chosen_look() == "cover" && self.player_vinyl)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.choose_player_look(if *checked { "vinyl" } else { "cover" }, cx);
+                    })),
+                cx,
+            )
+            .into_any_element(),
+        );
+        rows.push(
+            setting_row(
+                "Library sleeves",
+                "Show a record behind album covers on album pages and in search results.",
+                Switch::new("library-sleeves")
+                    .checked(self.library_sleeves)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        match this
+                            .library
+                            .set_json(super::big_looks::LIBRARY_SLEEVES, checked)
+                        {
+                            Ok(_) => this.library_sleeves = *checked,
+                            Err(error) => this.fail(error.to_string()),
+                        }
+                        cx.notify();
+                    })),
+                cx,
+            )
+            .into_any_element(),
+        );
+        rows
     }
 }
 
@@ -1634,6 +1729,42 @@ impl AppView {
             .into_any_element(),
         ];
         if !solid {
+            let density = if self.settings.glass_amount >= 0.68 {
+                0
+            } else if self.settings.glass_amount >= 0.4 {
+                1
+            } else {
+                2
+            };
+            rows.push(
+                setting_row(
+                    "Glass density",
+                    "Choose a starting point, then fine-tune the transparency below.",
+                    segmented(
+                        "glass-density",
+                        &["Airy", "Balanced", "Frosted"],
+                        density,
+                        cx,
+                        {
+                            let weak = cx.entity().downgrade();
+                            move |i, window, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    let amount = [0.82, 0.53, 0.26][i];
+                                    this.settings.glass_amount = amount;
+                                    this.settings.glass_page = true;
+                                    this.glass_slider.update(cx, |slider, cx| {
+                                        slider.set_value(amount, window, cx)
+                                    });
+                                    this.persist_settings();
+                                    cx.notify();
+                                });
+                            }
+                        },
+                    ),
+                    cx,
+                )
+                .into_any_element(),
+            );
             rows.push(
                 setting_row(
                     "See-through",
@@ -1972,9 +2103,21 @@ impl AppView {
             )
             .into_any_element(),
         ];
+        rows.push(
+            meta(
+                if on {
+                    "Activity preview"
+                } else {
+                    "Preview only · Sharing is off"
+                },
+                cx,
+            )
+            .mt_4()
+            .into_any_element(),
+        );
+        rows.push(preview.into_any_element());
         if on {
             rows.extend([
-                preview.into_any_element(),
                 title.into_any_element(),
                 top.into_any_element(),
                 middle.into_any_element(),

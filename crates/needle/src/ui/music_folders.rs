@@ -51,36 +51,35 @@ impl AppView {
     /// The list of music folders, with Add folder and Check for changes under it.
     pub(super) fn music_folders(&self, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
-        let roots = self.library.roots().unwrap_or_default();
+        let roots = self.folder_cards.as_deref().unwrap_or_default();
         let busy = self.folder_removing.is_some();
         div()
             .py_2()
             .flex()
             .flex_col()
             .gap_1()
-            .when(roots.is_empty(), |el| el.child(meta("No folders yet.", cx)))
-            .children(roots.into_iter().enumerate().map(|(index, root)| {
+            .when(self.folder_cards.is_none(),|el|el.child(meta("Loading folders…",cx)))
+            .when(self.folder_cards.is_some() && roots.is_empty(), |el| el.child(meta("Add a folder to start scanning your music.", cx)))
+            .children(roots.iter().enumerate().map(|(index, folder)| {
+                let root=folder.path.clone();
                 let asked = self.folder_asked.as_deref() == Some(root.as_str());
                 let removing = self.folder_removing.as_deref() == Some(root.as_str());
                 let name = folder_name(&root);
                 let shown = root.trim_start_matches("\\\\?\\").to_string();
                 let (show, ask) = (shown.clone(), root.clone());
                 let row = div()
-                    .h(px(34.))
-                    .pl_3()
-                    .pr_1()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(glyph("folder").size(px(16.)).text_color(p.ink_3))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.5))
-                            .truncate()
-                            .child(shown),
-                    )
+                    .h(px(68.)).pl_3().pr_2().flex().items_center().gap_3()
+                    .child(if let Some(cover)=folder.art.first(){
+                        super::widgets::cover_rounded(Some(cover),&name,42.,9.,cx)
+                    } else {
+                        div().flex_none().size(px(42.)).rounded(px(10.)).bg(p.accent_soft)
+                            .flex().items_center().justify_center().child(glyph("folder").size(px(20.)).text_color(p.accent)).into_any_element()
+                    })
+                    .child(div().id(("folder-details",index)).flex_1().min_w_0().flex().flex_col().gap_1()
+                        .child(div().flex().items_center().gap_2().child(super::widgets::strong(name.clone()).min_w_0().truncate())
+                            .when_some(folder.songs,|el,n|el.child(meta(if n==1{"1 song".into()}else{format!("{} songs",count(n))},cx).flex_none())))
+                        .child(meta(shown.clone(),cx).truncate())
+                        .tooltip(move |w,cx|gpui_component::tooltip::Tooltip::new(shown.clone()).build(w,cx)))
                     .when(removing, |el| el.child(meta("Stopping…", cx)))
                     .child(
                         icon_button(("folder-show", index), "folder", show_label())
@@ -139,7 +138,8 @@ impl AppView {
                         )
                 });
                 div()
-                    .rounded(px(6.))
+                    .rounded(px(14.))
+                    .bg(p.raised.opacity(0.5))
                     .border_1()
                     .border_color(p.line_soft)
                     .flex()
@@ -161,7 +161,7 @@ impl AppView {
                             ),
                     )
                     .child(
-                        small_button("rescan", "Check for changes")
+                        small_button("rescan", if self.scan.is_some(){"Scanning…"}else{"Check for changes"})
                             .ghost()
                             .disabled(self.scan.is_some() || busy)
                             .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),

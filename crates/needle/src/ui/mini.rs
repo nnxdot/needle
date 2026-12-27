@@ -473,14 +473,10 @@ struct Now {
     current: Option<needle_core::audio::QueueItem>,
     position: f64,
     volume: f32,
-    /// The blurred cover and how strongly it may show; the cover's own colour.
-    blur: Option<(std::path::PathBuf, f32)>,
-    vivid: Option<Hsla>,
     material: super::glass::Material,
     style: String,
     format_chip: bool,
-    /// The cover view's own look, whether or not colour from the music is on: the blurred
-    /// cover and the cover's colour.
+    /// The mini window takes its palette from the current cover in both sizes.
     cover_blur: Option<std::path::PathBuf>,
     cover_tone: Option<Hsla>,
     /// The song playing is a favorite.
@@ -494,19 +490,13 @@ impl Render for MiniView {
             window.remove_window();
             return div().into_any_element();
         };
-        let art = self.art;
         let now = app.update(cx, |a, _| {
             a.load_big_options();
-            // Measured on first use, so the cover view has its colour with colour from the
-            // music off too.
-            let cover_look = art
-                .then(|| {
-                    a.playback
-                        .current
-                        .as_ref()
-                        .and_then(|c| c.track.artwork.clone())
-                })
-                .flatten()
+            let cover_look = a
+                .playback
+                .current
+                .as_ref()
+                .and_then(|item| item.track.artwork.clone())
                 .and_then(|path| a.look(&path));
             let favorite = a.playback.current.as_ref().is_some_and(|c| {
                 a.tracks
@@ -515,25 +505,10 @@ impl Render for MiniView {
                     .map_or(c.track.rating, |t| t.rating)
                     >= 4
             });
-            let look = a
-                .settings
-                .music_colors
-                .then(|| {
-                    a.playback
-                        .current
-                        .as_ref()
-                        .and_then(|c| c.track.artwork.as_ref())
-                })
-                .flatten()
-                .and_then(|art| a.cached_look(art));
             Now {
                 current: a.playback.current.clone(),
                 position: a.playback.position,
                 volume: a.playback.volume,
-                blur: look
-                    .as_ref()
-                    .and_then(|l| l.blur.clone().map(|b| (b, l.strength(p.dark)))),
-                vivid: look.as_ref().map(|l| l.vivid),
                 material: a.material(),
                 style: a.big_opts.style().to_string(),
                 format_chip: a.big_opts.format_chip,
@@ -574,95 +549,16 @@ impl Render for MiniView {
             super::glass::apply(window, now.material, p.dark);
             self.glass_applied = Some((now.material, p.dark));
         }
-        // No macOS glass region: on Windows the system's glass is behind the whole window
-        // (`glass::apply`), and the body below lets it show (`glass::window_glass`).
         window.set_glass_region("mini", None);
-        // The owner: "the mini player should also get the glass treatment". With a see-through
-        // material the body is glass over the desktop: the cover's tone as a tint, half
-        // see-through at the top and more solid under the words; else the solid backdrop.
-        let glass_body = super::glass::window_glass(now.material);
-        // The big player's backdrop: the cover's own tone at the top into the page's colour,
-        // the blurred cover over it, under a veil so the parts always sit on a calm surface.
-        let tone = match now.vivid {
-            Some(c) if p.dark => hsla(c.h, (c.s * 0.8).min(0.45), 0.2, 1.),
-            Some(c) => hsla(c.h, (c.s * 0.7).min(0.4), 0.86, 1.),
-            None => p.raised,
-        };
-        let height = f32::from(window.viewport_size().height);
-        let track = now.current.as_ref().map(|c| c.track.clone());
-        // The cover view: everything is drawn in white over the cover's own dark colour, so
-        // the parts read on any picture. The palette is swapped for this window's frame only.
-        if self.art {
-            let real = p;
-            let dark_tone = now.cover_tone.map_or(hsla(0., 0., 0.08, 1.), |c| {
-                hsla(c.h, (c.s * 0.8).min(0.5), 0.1, 1.)
-            });
-            cx.set_global(cover_palette(&real, dark_tone));
-            let body = self.cover_body(&now, &app, track.as_ref(), dark_tone, height, window, cx);
-            cx.set_global(real);
-            return body;
-        }
-        div()
-            .size_full()
-            .relative()
-            .overflow_hidden()
-            // A held seek bar is let go wherever the button comes up.
-            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                if event.button == MouseButton::Left {
-                    this.release_seek(cx)
-                }
-            }))
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.release_seek(cx)),
-            )
-            .when(!glass_body, |el| {
-                el.bg(linear_gradient(
-                    180.,
-                    linear_color_stop(tone, 0.),
-                    linear_color_stop(p.canvas.opacity(1.), 0.85),
-                ))
-            })
-            .when(glass_body, |el| {
-                let (top, words) = if p.dark { (0.5, 0.74) } else { (0.55, 0.8) };
-                el.bg(linear_gradient(
-                    180.,
-                    linear_color_stop(tone.opacity(top), 0.),
-                    linear_color_stop(p.canvas.opacity(words), 0.4),
-                ))
-            })
-            .text_color(p.ink)
-            .flex()
-            .flex_col()
-            // The glass body: no blurred cover and no veil over it (they would hide the glass).
-            .when_some(
-                now.blur.clone().filter(|_| !glass_body),
-                |el, (blur, fit)| {
-                    el.child(
-                        img(blur)
-                            .absolute()
-                            .top(px(-30.))
-                            .left(px(-36.))
-                            .w(px(432.))
-                            .h(px(height + 60.))
-                            .object_fit(ObjectFit::Cover)
-                            .opacity(if p.dark { 0.85 } else { 0.55 } * fit),
-                    )
-                },
-            )
-            .when(!glass_body, |el| {
-                el.child(div().absolute().inset_0().bg(linear_gradient(
-                    180.,
-                    linear_color_stop(p.canvas.opacity(0.25), 0.),
-                    linear_color_stop(p.canvas.opacity(0.8), 1.),
-                )))
-            })
-            .child(self.top_strip(window, cx))
-            .child(self.song_row(track.as_ref(), cx))
-            .child(self.seek_row(&now, &app, cx))
-            .child(self.controls_row(&now, &app, cx))
-            .when(self.expanded, |el| el.child(self.list(&app, cx)))
-            .into_any_element()
+        // Layout changes with window size, but the mini player always uses the
+        // cover palette. Restore the main window's colours before returning.
+        let tone = now.cover_tone.map_or(hsla(0., 0., 0.08, 1.), |c| {
+            hsla(c.h, (c.s * 0.8).min(0.5), 0.1, 1.)
+        });
+        cx.set_global(cover_palette(&p, tone));
+        let body = self.cover_body(&now, &app, tone, window, cx);
+        cx.set_global(p);
+        body
     }
 }
 
@@ -803,36 +699,47 @@ impl MiniView {
             )
     }
 
-    /// The song: its cover (a press opens the big player; a button on it switches to the
-    /// cover view), the bold title with the "Video" sign before it as in the bar, and "artist
-    /// — album" under it. In the cover view the cover is the window: the words, and the switch
-    /// back while the pointer is over the window.
-    fn song_row(&self, track: Option<&needle_core::model::Track>, cx: &mut Context<Self>) -> Div {
+    /// In full cover mode the artwork is already behind the title.
+    fn cover_title(
+        &self,
+        track: Option<&needle_core::model::Track>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         div()
-            .px(px(14.))
             .flex()
             .items_center()
             .gap(px(12.))
-            .when(!self.art, |el| {
-                el.child(self.small_cover(track, 52., 8., cx))
-            })
-            .child(self.words(track, if self.art { 19. } else { 15. }, cx))
-            .when(self.art, |el| {
-                el.child(
-                    self.art_button(30., cx)
-                        .opacity(0.)
-                        .group_hover("mini-window", |s| s.opacity(1.)),
-                )
-            })
+            .child(self.words(track, 21., cx))
+            .child(
+                self.art_button(30., cx)
+                    .opacity(0.)
+                    .group_hover("mini-window", |s| s.opacity(1.)),
+            )
     }
 
     /// The song's title (`size`, bold, with the "Video" sign) and "artist — album" under it.
-    fn words(&self, track: Option<&needle_core::model::Track>, size: f32, cx: &App) -> Div {
+    fn words(
+        &self,
+        track: Option<&needle_core::model::Track>,
+        size: f32,
+        cx: &App,
+    ) -> Stateful<Div> {
         let p = pal(cx);
         let sign = track
             .filter(|t| needle_core::video::is_video(t) && super::video_ui::offered())
             .map(|_| super::video_ui::video_sign(cx));
         div()
+            .id("mini-song-info")
+            .when_some(track, |el, t| {
+                let info = format!(
+                    "{} · {}",
+                    needle_core::video::shown_title(t),
+                    t.display_artist()
+                );
+                el.tooltip(move |w, cx| {
+                    gpui_component::tooltip::Tooltip::new(info.clone()).build(w, cx)
+                })
+            })
             .flex_1()
             .min_w_0()
             .flex()
@@ -862,13 +769,17 @@ impl MiniView {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(if self.art { 13. } else { 12.5 }))
+                    .text_size(px(if self.art && !self.expanded {
+                        13.
+                    } else {
+                        12.5
+                    }))
                     .text_color(p.ink_2)
                     .child(
                         track
                             .map(|t| {
                                 let artist = t.display_artist();
-                                if t.album.is_empty() {
+                                if t.album.is_empty() || t.album.eq_ignore_ascii_case(&t.title) {
                                     artist.to_string()
                                 } else {
                                     format!("{artist} — {}", t.album)
@@ -975,7 +886,7 @@ impl MiniView {
             .child(
                 faint(format_duration(position), cx)
                     .text_size(px(11.))
-                    .w(px(34.)),
+                    .w(px(if duration >= 3600. { 54. } else { 36. })),
             )
             .child(
                 div()
@@ -998,7 +909,12 @@ impl MiniView {
                         )
                     }),
             )
-            .child(faint(left, cx).text_size(px(11.)).w(px(34.)).text_right())
+            .child(
+                faint(left, cx)
+                    .text_size(px(11.))
+                    .w(px(if duration >= 3600. { 54. } else { 36. }))
+                    .text_right(),
+            )
     }
 
     /// The volume at the left; Previous, Play (in the listener's style: the big player's own
@@ -1037,7 +953,8 @@ impl MiniView {
                     .py(px(1.))
                     .rounded_full()
                     .border_1()
-                    .border_color(p.ink_3)
+                    .border_color(p.accent.opacity(0.28))
+                    .bg(p.accent_soft)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(b)
             });
@@ -1054,13 +971,32 @@ impl MiniView {
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        glyph(if now.volume <= 0.001 {
-                            "volume-off"
-                        } else {
-                            "volume-low"
-                        })
-                        .size(px(15.))
-                        .text_color(p.ink_2),
+                        div()
+                            .id("mini-mute")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .h(px(26.))
+                            .w(px(20.))
+                            .hover(|el| el.bg(p.accent_soft))
+                            .rounded(px(6.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(app) = this.app.upgrade() {
+                                    let _ = this.main.update(cx, |_, main, cx| {
+                                        app.update(cx, |a, cx| a.toggle_mute(main, cx))
+                                    });
+                                }
+                            }))
+                            .child(
+                                glyph(if now.volume <= 0.001 {
+                                    "volume-off"
+                                } else {
+                                    "volume-low"
+                                })
+                                .size(px(15.))
+                                .text_color(p.ink_2),
+                            ),
                     )
                     .child(
                         super::widgets::volume_line(
@@ -1076,52 +1012,18 @@ impl MiniView {
             .child(div().w(px(96.)).flex().justify_end().children(badge))
     }
 
-    /// The lower part: the lyrics, or Playing next and History with Needle's own tabs (plain
-    /// words in a quiet holder, the chosen one a filled pill).
+    /// Lyrics or the queue and listening history, between the song and controls.
     fn list(&self, app: &Entity<AppView>, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
         let tab = self.tab;
         let body = match tab {
             Tab::Lyrics => app.update(cx, |a, cx| {
-                let kind = if self.art {
-                    super::lyrics::LyricsKind::MiniCover
-                } else {
-                    super::lyrics::LyricsKind::Mini
-                };
-                a.lyrics_view(kind, cx).into_any_element()
+                a.lyrics_view(super::lyrics::LyricsKind::Mini, cx)
+                    .into_any_element()
             }),
-            Tab::Next => app.update(cx, |a, cx| a.up_next(cx).into_any_element()),
+            Tab::Next => app.update(cx, |a, cx| a.up_next(false, cx).into_any_element()),
             Tab::History => app.update(cx, |a, cx| a.recent_listens(cx).into_any_element()),
         };
-        let tab_button =
-            |id: &'static str, label: &'static str, which: Tab, cx: &mut Context<Self>| {
-                let active = tab == which;
-                div()
-                    .id(id)
-                    .flex_1()
-                    .h(px(26.))
-                    .rounded_full()
-                    // Centre with layout: a hover style resets text alignment in GPUI.
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.5))
-                    .cursor_pointer()
-                    .when(active, |el| {
-                        el.bg(p.ink.opacity(if p.dark { 0.16 } else { 0.1 }))
-                            .text_color(p.ink)
-                            .font_weight(FontWeight::MEDIUM)
-                    })
-                    .when(!active, |el| {
-                        el.text_color(p.ink_2).hover(|s| s.text_color(p.ink))
-                    })
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab = which;
-                        cx.notify();
-                    }))
-            };
-        // The cover view: plain words, the open one white with a short line under it.
         let plain_tab =
             |id: &'static str, label: &'static str, which: Tab, cx: &mut Context<Self>| {
                 let active = tab == which;
@@ -1155,45 +1057,22 @@ impl MiniView {
                         cx.notify();
                     }))
             };
-        if self.art {
-            return div()
-                .flex_1()
-                .min_h_0()
-                .px(px(10.))
-                .pt(px(6.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .when(tab != Tab::Lyrics, |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .gap(px(18.))
-                            .px(px(8.))
-                            .child(plain_tab("mini-tab-next", "Playing next", Tab::Next, cx))
-                            .child(plain_tab("mini-tab-history", "History", Tab::History, cx)),
-                    )
-                })
-                .child(body);
-        }
         div()
             .flex_1()
             .min_h_0()
-            .px_3()
-            .pt_2()
+            .px(px(10.))
+            .pt(px(6.))
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(8.))
             .when(tab != Tab::Lyrics, |el| {
                 el.child(
                     div()
                         .flex()
-                        .p(px(3.))
-                        .gap(px(2.))
-                        .rounded_full()
-                        .bg(p.ink.opacity(if p.dark { 0.06 } else { 0.045 }))
-                        .child(tab_button("mini-tab-next", "Playing next", Tab::Next, cx))
-                        .child(tab_button("mini-tab-history", "History", Tab::History, cx)),
+                        .gap(px(18.))
+                        .px(px(8.))
+                        .child(plain_tab("mini-tab-next", "Playing next", Tab::Next, cx))
+                        .child(plain_tab("mini-tab-history", "History", Tab::History, cx)),
                 )
             })
             .child(body)
@@ -1201,22 +1080,20 @@ impl MiniView {
 }
 
 impl MiniView {
-    /// The cover view. Without a list: the cover fills the window and melts into its own dark
-    /// colour under the song, the seek bar and the controls. With Lyrics or Up next: the
-    /// blurred cover fills the window as a colour, a small cover with the song at the top, the
-    /// list in the middle, the controls at the bottom. Drawn with `cover_palette`.
-    #[allow(clippy::too_many_arguments)]
+    /// The full jacket only takes over when the listener asks for it and
+    /// there is no list. All other sizes share one header and transport.
     fn cover_body(
         &mut self,
         now: &Now,
         app: &Entity<AppView>,
-        track: Option<&needle_core::model::Track>,
         tone: Hsla,
-        height: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = pal(cx);
+        let track = now.current.as_ref().map(|item| &item.track);
+        let jacket = self.art && !self.expanded;
+        let glass = !jacket && super::glass::window_glass(now.material);
         let root = div()
             .id("mini-cover-view")
             .group("mini-window")
@@ -1233,11 +1110,11 @@ impl MiniView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.release_seek(cx)),
             )
-            .bg(tone)
+            .bg(tone.opacity(if glass { 0.65 } else { 1. }))
             .text_color(p.ink)
             .flex()
             .flex_col();
-        if !self.expanded {
+        if jacket {
             let cover = track
                 .and_then(|t| t.artwork.as_deref())
                 .and_then(|path| super::thumbs::for_size(path, 320.));
@@ -1279,11 +1156,12 @@ impl MiniView {
                 .child(self.top_strip(window, cx))
                 // The cover itself: a long press switches back to the small cover.
                 .child(self.cover_press_area(div().flex_1(), cx))
-                .child(self.song_row(track, cx).px(px(18.)))
+                .child(self.cover_title(track, cx).px(px(18.)))
                 .child(self.seek_row(now, app, cx).px(px(18.)))
                 .child(self.controls_row(now, app, cx).px(px(18.)).mb(px(4.)))
                 .into_any_element();
         }
+        let height = f32::from(window.viewport_size().height);
         let blur = now.cover_blur.clone().map(|blur| {
             img(blur)
                 .absolute()
@@ -1291,6 +1169,7 @@ impl MiniView {
                 .left(px(-36.))
                 .w(px(432.))
                 .h(px(height + 60.))
+                .opacity(if glass { 0.86 } else { 1. })
                 .object_fit(ObjectFit::Cover)
         });
         // The blurred cover, darkened so white words read on it (brightness about 55 %).
@@ -1330,19 +1209,18 @@ impl MiniView {
             }));
         let header = div()
             .px(px(16.))
-            .pt(px(4.))
-            .pb(px(6.))
+            .when(self.expanded, |el| el.pt(px(4.)).pb(px(6.)))
             .flex()
             .items_center()
             .gap(px(12.))
-            .child(self.small_cover(track, 58., 10., cx))
+            .child(self.small_cover(track, if self.expanded { 58. } else { 52. }, 10., cx))
             .child(self.words(track, 16., cx))
             .child(heart);
         root.children(blur)
             .child(veil)
             .child(self.top_strip(window, cx))
             .child(header)
-            .child(self.list(app, cx))
+            .when(self.expanded, |el| el.child(self.list(app, cx)))
             .child(self.seek_row(now, app, cx).px(px(18.)))
             .child(self.controls_row(now, app, cx).px(px(18.)).mb(px(4.)))
             .into_any_element()
@@ -1423,7 +1301,7 @@ impl MiniView {
     pub(super) fn set_art(&mut self, on: bool, window: &mut Window) {
         self.art = on;
         let inside = if on {
-            // An open list stays open: the cover view has room for it under the cover.
+            // An open list stays open at the taller cover size.
             let size = if self.expanded { ART_EXPANDED } else { ART };
             keep_on_screen(window, f32::from(size.height - window.bounds().size.height));
             size
@@ -1437,7 +1315,7 @@ impl MiniView {
 
     /// Open the lower panel on `tab`, or fold it away when it is already showing.
     fn toggle(&mut self, tab: Tab, window: &mut Window) {
-        // The cover view keeps its cover: the list opens on its card, under the cover.
+        // Closing either tab returns to the size the listener chose.
         let (open, closed) = if self.art {
             (ART_EXPANDED, ART)
         } else {

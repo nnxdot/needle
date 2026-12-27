@@ -104,6 +104,23 @@ TEST_VIDEOS = {"hvr1": video("hvr1", "Harbour Lantern (Refused Once)", 60, "omv"
 # Each video's picture file, its sound file, and its size.
 FILES = {"hv1": ("v60-1080.mp4", "a60.mp4", 1920, 1080), "hv2": ("v68-720.mp4", "a68.mp4", 1280, 720), "hv3": ("v68-720.mp4", "a68.mp4", 1280, 720),
          "hvr1": ("v60-1080.mp4", "a60.mp4", 1920, 1080), "hvr2": ("v60-1080.mp4", "a60.mp4", 1920, 1080)}
+# Route names select a fixture. Only server-owned file names reach the filesystem.
+PICTURES = {entry[0]: entry[0] for entry in FILES.values()}
+SOUNDS = {entry[1]: entry[1] for entry in FILES.values()}
+STILLS = {vid + ".jpg": "still-" + vid + ".jpg" for vid in FILES}
+
+
+def fixture(table, name):
+    leaf = table.get(name)
+    if leaf is None:
+        return None
+    root = os.path.realpath(MEDIA)
+    file = os.path.join(root, leaf)
+    if os.path.dirname(os.path.realpath(file)) != root or os.path.islink(file):
+        return None
+    return file
+
+
 LINKS = {}
 ALBUMS = [{"id": "nf", "title": "Night Ferry", "artist": ARTIST["name"], "artist_id": "vlc", "cover": f"{BASE}/cover/nf.png", "year": 2023, "count": 3,
            "web_url": "https://tunes.example.com/album/nf"},
@@ -159,8 +176,8 @@ def picture_link(vid):
         LINKS[vid] = LINKS.get(vid, 0) + 1
         n = LINKS[vid]
         STATS["links"] += 1
-    file = os.path.join(MEDIA, picture)
-    size = os.path.getsize(file) if os.path.exists(file) else 0
+    file = fixture(PICTURES, picture)
+    size = os.path.getsize(file) if file and os.path.isfile(file) else 0
     return {"id": vid, "expires_at": int(time.time()) + 6 * 3600, "headers": {"X-Needle-Test": "picture"},
             "picture": {"url": f"{BASE}/picture/{picture}?v={vid}&t={n}", "codec": "avc1.640028", "mime": "video/mp4", "width": w, "height": h,
                         "fps": 30, "bitrate": 4000000 if h == 1080 else 2000000, "size": size},
@@ -270,7 +287,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def send_file(self, path, kind, slow=False, cut=None, stall=False):
         """A file in byte ranges (one range), as a real service sends it. `cut`: the line is
         cut after that many bytes; `stall`: after 64 KB nothing comes while stall is on."""
-        if not os.path.exists(path):
+        if path is None or not os.path.isfile(path):
             return self.plain(404)
         total = os.path.getsize(path)
         start, end = 0, total - 1
@@ -402,12 +419,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send({"error": "Harbour Tunes has no such video."})
             return self.send(picture_link(vid))
         if path.startswith("/still/"):
-            name = os.path.join(MEDIA, "still-" + os.path.basename(path[7:]))
-            return self.send_file(name, "image/jpeg") if os.path.exists(name) else self.send(png(path[7:]), "image/png")
+            name = fixture(STILLS, path[7:])
+            if name is None:
+                return self.plain(404)
+            return self.send_file(name, "image/jpeg") if os.path.isfile(name) else self.send(png(path[7:]), "image/png")
         if path.startswith("/sound/"):
             with LOCK:
                 STATS["sound_requests"] += 1
-            return self.send_file(os.path.join(MEDIA, os.path.basename(path[7:])), "audio/mp4")
+            return self.send_file(fixture(SOUNDS, path[7:]), "audio/mp4")
         if path.startswith("/picture/"):
             q = urllib.parse.parse_qs(url.query)
             vid, n = q.get("v", [""])[0], int(q.get("t", ["0"])[0] or 0)
@@ -442,7 +461,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if MODE["stall"]:
                 with LOCK:
                     STATS["stalled"] += 1
-            sent = self.send_file(os.path.join(MEDIA, os.path.basename(path[9:])), "video/mp4", slow=MODE["slow"],
+            sent = self.send_file(fixture(PICTURES, path[9:]), "video/mp4", slow=MODE["slow"],
                                   cut=200 * 1024 if MODE["drop"] else None, stall=MODE["stall"])
             with LOCK:
                 STATS["picture_bytes"] += sent or 0

@@ -1,5 +1,6 @@
 package fyi.nnx.needle.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -20,11 +22,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+
+private val TabRowHeight = 56.dp
+
+/** Fade scrolling content behind the tabs, then keep it out of the gesture area. */
+@Composable
+internal fun DockFoot(modifier: Modifier = Modifier) {
+    val page = MaterialTheme.colorScheme.background
+    Column(modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(TabRowHeight).background(
+            Brush.verticalGradient(listOf(page.copy(alpha = 0f), page)),
+        ))
+        Box(Modifier.fillMaxWidth().background(page).navigationBarsPadding().height(FootGap))
+    }
+}
 
 /** The dock's corners. */
 val DockShape = RoundedCornerShape(26.dp)
@@ -89,7 +106,7 @@ private fun DockTabs(tab: Tab, choose: (Tab) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .height(56.dp)
+            .height(TabRowHeight)
             .padding(horizontal = TabGap)
             .drawBehind {
                 val w = size.width / Tab.entries.size

@@ -21,7 +21,7 @@ const HISTORY_PAGE: usize = 500;
 /// The page's width from which the header is one row (the title, the three links and the
 /// range capsule), and from which the title and the links share a row.
 const HEADER_ONE_ROW: f32 = 1140.;
-const HEADER_TWO_ROWS: f32 = 780.;
+const HEADER_TWO_ROWS: f32 = 630.;
 
 /// The period just before a range, for the change shown on the number tiles.
 #[derive(Clone, Copy, Default)]
@@ -36,6 +36,7 @@ pub(super) struct Before {
 #[derive(Clone)]
 pub(super) enum HistoryRow {
     Day {
+        date: Option<chrono::NaiveDate>,
         label: String,
         plays: usize,
         seconds: f64,
@@ -71,6 +72,7 @@ fn period_before(
 impl AppView {
     /// Reload statistics for the chosen range and the newest page of listens.
     pub(super) fn load_history(&mut self) {
+        self.history_day = None;
         let library = self.library.clone();
         let sender = self.sender.clone();
         let range = self.history_range;
@@ -153,12 +155,45 @@ impl AppView {
         });
     }
 
-    pub(super) fn bars(
+    fn day_tracks(&self) -> impl Iterator<Item = &needle_core::model::Track> {
+        replay_tracks(&self.history, &self.history_tracks)
+    }
+
+    fn show_history_day(&mut self, day: chrono::NaiveDate) {
+        if self.history_day == Some(day) {
+            self.load_history();
+            return;
+        }
+        let midnight = |d: chrono::NaiveDate| {
+            d.and_hms_opt(0, 0, 0)?
+                .and_local_timezone(chrono::Local)
+                .earliest()
+                .map(|d| d.timestamp())
+        };
+        let (Some(start), Some(end)) = (midnight(day), day.succ_opt().and_then(midnight)) else {
+            return;
+        };
+        self.history_day = Some(day);
+        self.history_loading = true;
+        self.history.clear();
+        self.history_changed();
+        let library = self.library.clone();
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let result = library
+                .history_between(start, end)
+                .map_err(|e| e.to_string());
+            let _ = sender.send(Event::DayListens(day, result));
+        });
+    }
+
+    fn bars(
         &self,
         id: &'static str,
         values: Vec<(String, f64)>,
         height: f32,
-        cx: &App,
+        dates: &[needle_core::history::DayStat],
+        cx: &mut Context<Self>,
     ) -> Div {
         let p = pal(cx);
         let peak = values.iter().map(|v| v.1).fold(0., f64::max).max(1.);
@@ -169,12 +204,30 @@ impl AppView {
                 } else {
                     1.
                 };
+                let day = dates
+                    .get(i)
+                    .filter(|_| value > 0.)
+                    .and_then(|d| chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").ok());
+                let dim = day.is_some() && self.history_day.is_some() && day != self.history_day;
                 div()
                     .id((id, i))
                     .flex_1()
                     .h(px(h as f32))
-                    .rounded_t(px(2.))
-                    .bg(if value > 0. { p.accent } else { p.line })
+                    .rounded_t(px(4.))
+                    .bg(if dim {
+                        p.accent.opacity(0.33)
+                    } else if value > 0. {
+                        p.accent
+                    } else {
+                        p.line
+                    })
+                    .when_some(day, |el, date| {
+                        el.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.show_history_day(date);
+                                cx.notify();
+                            }))
+                    })
                     .hover(|s| s.opacity(0.7))
                     .tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(format!(
@@ -396,12 +449,18 @@ impl AppView {
                     },
                     cx,
                 )
-                .child(self.bars("day", days, 80., cx))
+                .child(self.bars(
+                    "day",
+                    days,
+                    80.,
+                    if per == 1 { &stats.days } else { &[] },
+                    cx,
+                ))
                 .child(axis(vec![first.clone(), "Today".into()], cx)),
             )
             .child(
                 card("Time of day".into(), busiest, cx)
-                    .child(self.bars("hour", hours, 56., cx))
+                    .child(self.bars("hour", hours, 56., &[], cx))
                     .child(axis(
                         ["00", "06", "12", "18", "23"].map(String::from).to_vec(),
                         cx,
@@ -436,13 +495,14 @@ impl AppView {
     pub(super) fn history_view(
         &self,
         width: f32,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = pal(cx);
         let weak = cx.entity().downgrade();
         let stats = self.history_stats.clone();
         let wide = width > 900.;
+        let compact = width < 750. || f32::from(window.viewport_size().height) < 740.;
         // Before the numbers come, or with none in the range: one line under the title.
         let summary = match &stats {
             None => Some("Loading…".to_string()),
@@ -461,6 +521,7 @@ impl AppView {
                     .map(|index| {
                         let run = match &this.history_rows[index] {
                             HistoryRow::Day {
+                                date,
                                 label,
                                 plays,
                                 seconds,
@@ -489,7 +550,31 @@ impl AppView {
                                             .text_color(p.ink_2)
                                             .child(label.clone()),
                                     )
-                                    .child(meta(line, cx));
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .child(meta(line, cx))
+                                            .when_some(
+                                                date.filter(|_| this.history_day.is_none()),
+                                                |el, day| {
+                                                    el.child(
+                                                        super::widgets::small_button(
+                                                            ("history-date", index),
+                                                            "View day",
+                                                        )
+                                                        .ghost()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.show_history_day(day);
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                },
+                                            ),
+                                    );
                             }
                             HistoryRow::Run(run) => *run,
                         };
@@ -555,21 +640,28 @@ impl AppView {
                             )
                             .when(!listen.qualified, |el| {
                                 el.child(
-                                    tag("Skipped".into(), false)
-                                        .id(("history-skip", index))
-                                        .tooltip({
-                                            let at = format_duration(listen.listened_seconds);
-                                            move |window, cx| {
-                                                gpui_component::tooltip::Tooltip::new(format!(
-                                                    "Skipped at {at}"
-                                                ))
-                                                .build(window, cx)
-                                            }
-                                        }),
+                                    tag(
+                                        if times > 1 {
+                                            format!("Skipped {times}×")
+                                        } else {
+                                            "Skipped".into()
+                                        },
+                                        false,
+                                    )
+                                    .id(("history-skip", index))
+                                    .tooltip({
+                                        let at = format_duration(listen.listened_seconds);
+                                        move |window, cx| {
+                                            gpui_component::tooltip::Tooltip::new(format!(
+                                                "Skipped at {at}"
+                                            ))
+                                            .build(window, cx)
+                                        }
+                                    }),
                                 )
                             })
-                            .when(times > 1, |el| {
-                                el.child(tag(format!("played {times}×"), true))
+                            .when(times > 1 && listen.qualified, |el| {
+                                el.child(tag(format!("Played {times}×"), true))
                             })
                             .child(
                                 div()
@@ -636,13 +728,23 @@ impl AppView {
                 let _ = weak.update(cx, |this, cx| {
                     if this.history_range != index {
                         this.history_range = index;
-                        this.load_history_stats();
+                        if this.history_day.is_some() {
+                            this.load_history();
+                        } else {
+                            this.load_history_stats();
+                        }
                     }
                     cx.notify();
                 });
             },
         );
-        let header = div().px_6().pt_6().pb_4().flex().gap_4();
+        let header = div()
+            .px_6()
+            .pt_6()
+            .pb_4()
+            .flex()
+            .gap_4()
+            .when(compact, |el| el.pt_4().pb_2().gap_2());
         let header = if width >= HEADER_ONE_ROW {
             header
                 .items_end()
@@ -674,7 +776,7 @@ impl AppView {
         let tiles = stats
             .as_ref()
             .filter(|s| s.listens > 0)
-            .map(|s| self.history_tiles(s, width - 48., cx));
+            .map(|s| self.history_tiles(s, width - 48., compact, cx));
         div()
             .flex_1()
             .min_h_0()
@@ -687,8 +789,53 @@ impl AppView {
                 self.year_card_small("history-year", width - 48., cx)
                     .map(|card| div().px_6().pb_2().flex_none().child(card)),
             )
-            .child(if self.history.is_empty() && !self.history_loading {
-                div()
+            .when_some(self.history_day, |el, date| {
+                el.child(
+                    div()
+                        .px_6()
+                        .pb_2()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            strong(
+                                date.format(if width < 580. {
+                                    "%e %b"
+                                } else {
+                                    "%A, %e %B %Y"
+                                })
+                                .to_string(),
+                            )
+                            .text_color(p.accent),
+                        )
+                        .when(self.day_tracks().next().is_some(), |el| {
+                            el.child(
+                                super::widgets::small_button("replay-day", "Replay day").on_click(
+                                    cx.listener(move |this, _, _, _| {
+                                        let tracks: Vec<_> = this.day_tracks().cloned().collect();
+                                        if !tracks.is_empty() && this.history_day == Some(date) {
+                                            this.play_tracks(
+                                                tracks,
+                                                &date.format("%e %B %Y").to_string(),
+                                            );
+                                        }
+                                    }),
+                                ),
+                            )
+                        })
+                        .child(
+                            super::widgets::small_button("all-history", "Show all plays")
+                                .ghost()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.load_history();
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .child(
+                if self.history.is_empty() && !self.history_loading && self.history_day.is_none() {
+                    div()
                     .flex_1()
                     .flex()
                     .flex_col()
@@ -703,43 +850,50 @@ impl AppView {
                         cx,
                     ))
                     .into_any_element()
-            } else {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .when(!wide, |el| el.flex_col())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(list),
-                    )
-                    .when_some(stats.filter(|_| wide), |el, stats| {
-                        el.child(
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .when(!wide, |el| el.flex_col())
+                        .child(
                             div()
-                                .id("insights")
-                                .w(px(340.))
-                                .flex_shrink_0()
-                                .h_full()
-                                .overflow_y_scroll()
-                                .pt(px(14.))
-                                .pl_2()
-                                .pr_6()
-                                .pb(px(24.) + self.foot_room())
-                                .child(self.insights(&stats, cx)),
+                                .flex_1()
+                                .min_h_0()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(list),
                         )
-                    })
-                    .into_any_element()
-            })
+                        .when_some(stats.filter(|_| wide), |el, stats| {
+                            el.child(
+                                div()
+                                    .id("insights")
+                                    .w(px(340.))
+                                    .flex_shrink_0()
+                                    .h_full()
+                                    .overflow_y_scroll()
+                                    .pt(px(14.))
+                                    .pl_2()
+                                    .pr_6()
+                                    .pb(px(24.) + self.foot_room())
+                                    .child(self.insights(&stats, cx)),
+                            )
+                        })
+                        .into_any_element()
+                },
+            )
     }
 
     /// Four numbers of the chosen range: plays, time, artists, and how much was skipped, each
     /// with its change on the period before (not for All time).
-    fn history_tiles(&self, stats: &HistoryStats, width: f32, cx: &mut Context<Self>) -> Div {
+    fn history_tiles(
+        &self,
+        stats: &HistoryStats,
+        width: f32,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = pal(cx);
         let before = self
             .history_before
@@ -751,11 +905,11 @@ impl AppView {
         let plays_change = before.filter(|b| b.plays > 0).map(|b| {
             let change = (stats.plays as f64 - b.plays as f64) / b.plays as f64 * 100.;
             (
-                format!(
-                    "{} {:.0} % on the {span} before",
-                    up(change >= 0.),
-                    change.abs()
-                ),
+                if compact {
+                    format!("{} {:.0}% vs prior", up(change >= 0.), change.abs())
+                } else {
+                    format!("{} {:.0}% vs prior {span}", up(change >= 0.), change.abs())
+                },
                 change >= 0.,
             )
         });
@@ -791,9 +945,9 @@ impl AppView {
                     plain: Option<String>| {
             div()
                 .flex_1()
-                .min_w(px(150.))
-                .px(px(16.))
-                .py(px(14.))
+                .min_w_0()
+                .px(px(if compact { 10. } else { 16. }))
+                .py(px(if compact { 8. } else { 14. }))
                 .rounded(px(14.))
                 .bg(p.raised)
                 .border_1()
@@ -804,7 +958,7 @@ impl AppView {
                 .child(div().text_size(px(12.)).text_color(p.ink_2).child(label))
                 .child(
                     div()
-                        .text_size(px(26.))
+                        .text_size(px(if compact { 19. } else { 26. }))
                         .font_weight(FontWeight::BOLD)
                         .truncate()
                         .child(value),
@@ -821,8 +975,7 @@ impl AppView {
         };
         div()
             .flex()
-            .flex_wrap()
-            .gap(px(12.))
+            .gap(px(if compact { 8. } else { 12. }))
             .w(px(width))
             .child(tile("Plays", count(stats.plays), plays_change, None))
             .child(tile(
@@ -858,32 +1011,35 @@ impl AppView {
     /// Regroup the history into runs of back-to-back plays and look up covers for new songs.
     pub(super) fn history_changed(&mut self) {
         self.history_runs.clear();
-        for (i, listen) in self.history.iter().enumerate() {
-            match self.history_runs.last_mut() {
-                Some((first, n)) if self.history[*first].track_id == listen.track_id => *n += 1,
-                _ => self.history_runs.push((i, 1)),
-            }
-        }
-        // A heading for each day, with its plays and time (of the listens loaded so far).
-        let day_of = |at: i64| {
-            chrono::DateTime::from_timestamp(at, 0)
-                .map(|d| d.with_timezone(&chrono::Local).date_naive())
-        };
         let mut totals: std::collections::HashMap<Option<chrono::NaiveDate>, (usize, f64)> =
             Default::default();
-        for listen in &self.history {
-            let t = totals.entry(day_of(listen.started_at)).or_default();
+        let mut previous_day = None;
+        for (i, listen) in self.history.iter().enumerate() {
+            let day = listen_date(listen.started_at);
+            match self.history_runs.last_mut() {
+                Some((first, n))
+                    if previous_day == day
+                        && self.history[*first].qualified == listen.qualified
+                        && self.history[*first].track_id == listen.track_id =>
+                {
+                    *n += 1
+                }
+                _ => self.history_runs.push((i, 1)),
+            }
+            previous_day = day;
+            let t = totals.entry(day).or_default();
             t.0 += usize::from(listen.qualified);
             t.1 += listen.listened_seconds;
         }
         self.history_rows.clear();
         let mut last = None;
         for (run, (first, _)) in self.history_runs.iter().enumerate() {
-            let day = day_of(self.history[*first].started_at);
+            let day = listen_date(self.history[*first].started_at);
             if last != Some(day) {
                 last = Some(day);
                 let (plays, seconds) = totals.get(&day).copied().unwrap_or_default();
                 self.history_rows.push(HistoryRow::Day {
+                    date: day,
                     label: day.map(day_label).unwrap_or_default(),
                     plays,
                     seconds,
@@ -1009,6 +1165,23 @@ fn clock_of(timestamp: i64) -> String {
         .unwrap_or_default()
 }
 
+// History arrives newest first. Keep repeats so a replay follows the original order.
+fn replay_tracks<'a>(
+    listens: &'a [needle_core::model::Listen],
+    tracks: &'a std::collections::HashMap<String, needle_core::model::Track>,
+) -> impl Iterator<Item = &'a needle_core::model::Track> {
+    listens
+        .iter()
+        .rev()
+        .filter(|listen| listen.qualified)
+        .filter_map(|listen| tracks.get(&listen.track_id))
+        .filter(|track| !track.missing)
+}
+
+fn listen_date(at: i64) -> Option<chrono::NaiveDate> {
+    chrono::DateTime::from_timestamp(at, 0).map(|d| d.with_timezone(&chrono::Local).date_naive())
+}
+
 /// "Today", "Yesterday", "Tuesday 2 December", with the year when it is not this year.
 fn day_label(day: chrono::NaiveDate) -> String {
     use chrono::Datelike;
@@ -1032,5 +1205,45 @@ fn ago(seconds: i64) -> String {
         s if s < 86_400 => format!("{} h ago", s / 3600),
         s if s < 172_800 => "yesterday".into(),
         s => format!("{} days ago", s / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod history_replay_tests {
+    use super::replay_tracks;
+
+    #[test]
+    fn replay_keeps_repeat_order_without_skips_or_missing_tracks() {
+        use needle_core::model::{Listen, Track};
+        let rows = [
+            ("b", true),
+            ("c", false),
+            ("gone", true),
+            ("unavailable", true),
+            ("a", true),
+            ("a", true),
+        ]
+        .map(|(id, qualified)| Listen {
+            track_id: id.into(),
+            qualified,
+            ..Default::default()
+        });
+        let tracks = ["a", "b", "c", "gone"]
+            .into_iter()
+            .map(|id| {
+                (
+                    id.to_owned(),
+                    Track {
+                        id: id.into(),
+                        missing: id == "gone",
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let order: Vec<_> = replay_tracks(&rows, &tracks)
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(order, ["a", "a", "b"]);
     }
 }

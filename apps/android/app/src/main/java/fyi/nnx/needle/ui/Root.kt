@@ -562,6 +562,9 @@ fun NeedleRoot(showAppearance: Boolean = false) {
                 // The bar of chosen songs, and under it the dock: the mini player and the tabs as
                 // one floating glass bar on a phone; on a tablet or TV, the player alone.
                 val typing = androidx.compose.foundation.layout.WindowInsets.isImeVisible
+                if (!typing && !wide && !material && !tabletop) {
+                    DockFoot(Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
+                }
                     Column(
                         Modifier
                             .align(androidx.compose.ui.Alignment.BottomCenter)

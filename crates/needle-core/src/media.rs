@@ -817,7 +817,14 @@ fn lrclib_from(library: &Library, track: &Track, base: &str, keep: bool) -> Resu
 }
 
 fn download_image(url: &str, destination: &Path) -> Result<()> {
-    let response = client()?.get(url).send()?.error_for_status()?;
+    let url = reqwest::Url::parse(url)?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        bail!("Artwork requires an HTTPS address without embedded credentials");
+    }
+    let response = crate::integrations::image_client()?
+        .get(url)
+        .send()?
+        .error_for_status()?;
     if !response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -1830,6 +1837,21 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn artwork_requires_https_without_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image");
+        for url in [
+            "http://example.invalid/image",
+            "https://user@example.invalid/image",
+            "file:///image",
+        ] {
+            let error = download_image(url, &path).unwrap_err();
+            assert!(error.to_string().contains("Artwork requires"));
+        }
+        assert!(!path.exists());
+    }
 
     #[test]
     fn parses_lrc_with_repeats_offset_and_metadata() {

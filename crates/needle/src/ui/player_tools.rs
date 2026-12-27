@@ -1,6 +1,4 @@
-//! Two of the player's tools, each a small pane over the player: the sleep timer (a moon,
-//! lit while it runs, with the time left on hover) and speed and pitch. Both are the core's
-//! (`audio::Command::Sleep`, `Command::Tempo`); this is only their look.
+//! Floating controls and live audio routing details for the player.
 use super::{
     AppView, motion, pal,
     theme::MONO_FONT,
@@ -18,6 +16,7 @@ use needle_core::{
 pub enum Tool {
     Sleep,
     Speed,
+    Signal,
 }
 
 pub struct ToolPane {
@@ -702,17 +701,167 @@ impl AppView {
             })
     }
 
+    /// A snapshot of what the engine knows, updated when the song or device changes.
+    pub(super) fn signal_pane(&self, inline: bool, cx: &mut Context<Self>) -> Div {
+        use super::widgets::{meta, small_button, strong};
+        let p = pal(cx);
+        let Some(path) = self.playback.audio_path() else {
+            return meta("Play a song to see its audio path.", cx);
+        };
+        let rate = |n: u32| format!("{}\u{a0}kHz", n as f64 / 1000.);
+        let stage = |icon: &'static str, name: &'static str, detail: String| {
+            div()
+                .flex()
+                .gap_3()
+                .items_center()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(34.))
+                        .rounded_full()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .bg(p.accent.opacity(0.13))
+                        .child(glyph(icon).size(px(17.)).text_color(p.accent)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(strong(name))
+                        .child(meta(detail, cx).line_height(px(17.)).line_clamp(3)),
+                )
+        };
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(super::widgets::display("Audio path", 21.));
+        if let Some(player) = path.external_player {
+            root = root.child(stage("speaker", "External player", player));
+        } else {
+            let source = [
+                path.format.map(|s| s.to_uppercase()),
+                path.source_bits.map(|b| format!("{b}-bit")),
+                path.source_rate.map(rate),
+                path.bitrate_kbps.map(super::big_card::kbps_text),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            root = root.child(stage(
+                "albums",
+                "Source",
+                if source.is_empty() {
+                    "Format unavailable".into()
+                } else {
+                    source
+                },
+            ));
+            let mut effects = vec![];
+            if path.exclusive {
+                effects.push("Exclusive output".to_owned());
+            } else {
+                if let Some(tempo) = path.tempo.filter(|t| !t.is_neutral()) {
+                    effects.push(speed_name(tempo.speed));
+                    if tempo.semitones.abs() > 0.001 {
+                        effects.push(format!("{:+.1} st", tempo.semitones));
+                    }
+                }
+                if self.settings.dsp.eq && !self.resting(super::resting::Tool::Eq) {
+                    effects.push("EQ".into());
+                }
+                if path.replay_gain_enabled {
+                    effects.push("ReplayGain".into());
+                }
+                if let (Some(a), Some(b)) = (path.source_rate, path.output_rate)
+                    && a != b
+                {
+                    effects.push(format!("Resampled to {}", rate(b)));
+                }
+                if effects.is_empty() {
+                    effects.push(
+                        if path.tempo.is_some() {
+                            "Normal speed"
+                        } else {
+                            "Shared output"
+                        }
+                        .into(),
+                    );
+                }
+            }
+            root = root.child(stage("eq", "Playback", effects.join(" · ")));
+            let device = match (path.output, path.output_rate) {
+                (Some(name), Some(hz)) => format!("{name} · {}", rate(hz)),
+                (Some(name), None) => name,
+                (None, Some(hz)) => rate(hz),
+                (None, None) if !self.playback.playing => "Idle until playback starts".to_string(),
+                (None, None) => "Waiting for audio output".to_string(),
+            };
+            root = root.child(stage(
+                "speaker",
+                if path.network_output {
+                    "Network output"
+                } else {
+                    "Output"
+                },
+                device,
+            ));
+        }
+        if inline {
+            return root;
+        }
+        root.child(
+            div()
+                .pt_2()
+                .border_t_1()
+                .border_color(p.line_soft)
+                .flex()
+                .justify_between()
+                .child(
+                    small_button("signal-sound", "Sound")
+                        .ghost()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.tool_pane = None;
+                            this.big = false;
+                            this.navigate(super::Page::Sound, window, cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    small_button("signal-output", "Output settings").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.tool_pane = None;
+                            this.big = false;
+                            this.open_preference("output-device", window, cx);
+                            cx.notify();
+                        },
+                    )),
+                ),
+        )
+    }
+
     /// The open tool's pane, over the player.
     pub(super) fn tool_pane_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let pane = self.tool_pane.as_ref()?;
         let content = match pane.tool {
             Tool::Sleep => self.sleep_pane(cx),
             Tool::Speed => self.speed_pane(cx),
+            Tool::Signal => self.signal_pane(false, cx),
         };
         let body = div()
             .id("tool-pane")
             .occlude()
-            .w(px(290.))
+            .w(px(if pane.tool == Tool::Signal {
+                328.
+            } else {
+                290.
+            }))
             .p(px(16.))
             .map(|el| super::glass::pane(el, 16., 22., cx.theme().popover, cx))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {

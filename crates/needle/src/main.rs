@@ -510,14 +510,16 @@ fn login(service: Service, new_app: bool) -> Result<()> {
                 (credentials.lastfm_api_key, credentials.lastfm_secret)
             };
             let pending = integrations::lastfm_begin(&key, &secret)?;
+            // The approval link contains a one-time credential. Keep it off stdout,
+            // including when the caller redirects output to a log.
+            if open::that_detached(&pending.auth_url).is_err() {
+                anyhow::bail!(
+                    "Could not open the Last.fm approval page. Check your default browser and try again."
+                );
+            }
             println!(
-                "Approve Needle in your browser:\n{}\nWaiting for approval (up to 10 minutes)...",
-                pending.auth_url
+                "Approve Needle in your browser. Waiting for approval for up to 10 minutes..."
             );
-            #[cfg(windows)]
-            let _ = std::process::Command::new("rundll32")
-                .args(["url.dll,FileProtocolHandler", &pending.auth_url])
-                .spawn();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(4));

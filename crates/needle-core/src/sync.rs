@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce, aead::Aead};
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::Path};
 
@@ -28,11 +28,11 @@ fn key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32]> {
     if passphrase.chars().count() < 12 {
         bail!("Use a sync passphrase with at least 12 characters")
     }
-    let mut result = [0u8; 32];
+    let mut result = chacha20poly1305::Key::default();
     argon2::Argon2::default()
         .hash_password_into(passphrase.as_bytes(), salt, &mut result)
         .map_err(|e| anyhow::anyhow!("Key derivation failed: {e}"))?;
-    Ok(result)
+    Ok(result.into())
 }
 pub fn export(library: &Library, path: &Path, passphrase: &str) -> Result<()> {
     crate::cue::refresh_identities(library)?;
@@ -58,10 +58,8 @@ pub fn export(library: &Library, path: &Path, passphrase: &str) -> Result<()> {
             .collect(),
     };
     let payload = serde_json::to_vec(&bundle)?;
-    let mut salt = [0u8; 16];
-    let mut nonce = [0u8; 24];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    let salt: [u8; 16] = rand::rngs::OsRng.r#gen();
+    let nonce: [u8; 24] = rand::rngs::OsRng.r#gen();
     let cipher = XChaCha20Poly1305::new_from_slice(&key(passphrase, &salt)?).unwrap();
     let encrypted = cipher
         .encrypt(XNonce::from_slice(&nonce), payload.as_ref())

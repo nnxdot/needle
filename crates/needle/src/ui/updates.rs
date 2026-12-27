@@ -5,6 +5,8 @@ use gpui_component::{Disableable, button::ButtonVariants};
 use needle_core::{audio::QueueItem, scan, update};
 use std::path::PathBuf;
 
+pub(super) const GLASS_BUILD: &str = "Glass Preview 9";
+
 const CHECK_EVERY: i64 = 24 * 3600;
 
 /// Where an update stands.
@@ -64,6 +66,9 @@ impl AppView {
 
     /// Once a day at most, ask needle.nnx.fyi whether a newer Needle is out.
     pub(super) fn check_for_update(&mut self, force: bool) {
+        if cfg!(feature = "glass-preview") {
+            return;
+        }
         let now = chrono::Utc::now().timestamp();
         if !force
             && (!self.settings.check_updates || now - self.settings.last_update_check < CHECK_EVERY)
@@ -102,6 +107,9 @@ impl AppView {
     }
 
     fn start_update(&mut self, cx: &mut Context<Self>) {
+        if cfg!(feature = "glass-preview") {
+            return;
+        }
         let Some(UpdateState::Available(release)) = self.update.take() else {
             return;
         };
@@ -146,6 +154,26 @@ impl AppView {
 
     /// The Updates rows in Settings.
     pub(super) fn updates_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if cfg!(feature = "glass-preview") {
+            return super::widgets::setting_row(
+                GLASS_BUILD,
+                &format!(
+                    "Based on Needle {}. This preview uses a separate library and skips release updates.",
+                    env!("CARGO_PKG_VERSION")
+                ),
+                super::widgets::small_button("preview-folder", "Open preview folder").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(path) = std::env::current_exe()
+                            .ok()
+                            .and_then(|p| p.parent().map(|d| d.to_owned()))
+                        {
+                            this.open_folder(&path, cx);
+                        }
+                    }),
+                ),
+                cx,
+            );
+        }
         let status = match &self.update {
             Some(UpdateState::Available(r)) => format!(
                 "Needle {} is out. You have {}.{}",
@@ -159,10 +187,7 @@ impl AppView {
             ),
             Some(UpdateState::Downloading(r)) => progress_words(&r.version, &update::progress()),
             Some(UpdateState::Failed(e)) => format!("The update did not work: {e}"),
-            None => format!(
-                "You have Needle {}. Needle checks needle.nnx.fyi once a day.",
-                env!("CARGO_PKG_VERSION")
-            ),
+            None => format!("You have Needle {}.", env!("CARGO_PKG_VERSION")),
         };
         let action = match &self.update {
             // A copy Needle cannot update by itself: the download page.

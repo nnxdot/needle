@@ -185,7 +185,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.graphics.luminance
 import androidx.palette.graphics.Palette
 import coil3.compose.AsyncImage
 import coil3.imageLoader
@@ -216,7 +218,33 @@ fun MiniPlayer(onOpen: () -> Unit, docked: Boolean = false) {
     val song = remember(current) { current } ?: last ?: return
     androidx.compose.runtime.SideEffect { if (current != null) last = current }
     val app by NeedleApp.instance.app.collectAsState()
-    CoverTheme(if (app.miniPlayerColored) song.shownCover else null) { MiniPlayerBody(playing, song, onOpen, app.miniPlayerColored, app.miniPlayerLyrics, docked) }
+    val art = song.shownCover.takeIf { app.miniPlayerColored }
+    // The mini player is part of the page. Only the full player forces a dark scheme.
+    CoverTheme(art) {
+        MiniPlayerBody(playing, song, onOpen, art != null, app.miniPlayerLyrics, docked)
+    }
+}
+
+internal data class MiniPlayerColors(
+    val surface: Color,
+    val ink: Color,
+    val artist: Color,
+    val play: Color,
+    val playIcon: Color,
+)
+
+internal fun miniPlayerColors(scheme: ColorScheme, colored: Boolean, docked: Boolean): MiniPlayerColors {
+    val whiteControls = colored && scheme.background.luminance() < 0.5f
+    val ink = if (whiteControls) Color.White else scheme.onSurface
+    return MiniPlayerColors(
+        // The dock already paints the glass and cover tint across the whole
+        // player and tab row. An inner fill would split it into two panels.
+        surface = if (docked) Color.Transparent else scheme.surfaceContainerHigh,
+        ink = ink,
+        artist = ink.copy(alpha = if (whiteControls) 0.90f else 0.75f),
+        play = if (whiteControls) Color.White else scheme.primary,
+        playIcon = if (whiteControls) scheme.surfaceContainerLow else scheme.onPrimary,
+    )
 }
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
@@ -227,15 +255,10 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
     // goes on that way, and the new song comes in from the other side.
     val swipe = rememberSkipSwipe(haptics)
     LaunchedEffect(song.id) { swipe.arrived() }
-    // In the dock (DESIGN.md) it sits on the dock's glass, which gives it its fill and shadow;
-    // its Play/Pause and progress keep the cover's colours.
+    val colors = miniPlayerColors(MaterialTheme.colorScheme, colored, docked)
     Surface(
-        color = when {
-            docked -> Color.Transparent
-            colored -> MaterialTheme.colorScheme.primaryContainer
-            else -> MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        contentColor = if (colored && !docked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        color = colors.surface,
+        contentColor = colors.ink,
         // In the dock, its corners follow the dock's (26 dp, 4 dp inside it).
         shape = RoundedCornerShape(if (docked) 22.dp else 20.dp),
         shadowElevation = if (docked) 0.dp else 8.dp,
@@ -270,14 +293,14 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                 // less 8 (in the dock 22 - 8 = 14 dp, the dock's 26 less 12; alone 20 - 8 = 12 dp).
                 Cover(song.shownCover, Modifier.size(44.dp).sharedCover("now-${song.id}"), RoundedCornerShape(if (docked) 14.dp else 12.dp), seed = song.album + song.artist)
                 Column(Modifier.weight(1f)) {
-                    Text(song.shownTitle.ifEmpty { song.title }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.shownTitle.ifEmpty { song.title }, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         // A music video says so; its cover is its song's (DESIGN part 13).
-                        if (song.signsVideo()) VideoSign(androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.75f))
+                        if (song.signsVideo()) VideoSign(colors.artist)
                         Text(
                             if (song.onComputer()) "On your computer · ${song.artist}" else song.artist,
                             style = MaterialTheme.typography.bodySmall,
-                            color = androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.75f),
+                            color = colors.artist,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -293,14 +316,14 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                     Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(30.dp))
                 }
             }
-            // A round amber Play/Pause, as on the Mac.
+            // Keep the full touch target in either style.
             val playPress = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
             androidx.compose.material3.FilledIconButton(
                 onClick = { haptics(false); Controls.toggle() },
                 shape = CircleShape,
                 colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    containerColor = colors.play,
+                    contentColor = colors.playIcon,
                 ),
                 interactionSource = playPress,
                 modifier = Modifier.pressScale(playPress, ButtonPress).playPauseSemantics(playing) { haptics(false); Controls.toggle() },
@@ -324,63 +347,62 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                 }
             }
         }
-        Box {
-            Column {
-                Row(
-                    Modifier.padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = if (under) 0.dp else 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (inBar) {
-                        // The buttons take the room they need (a floating player's five never
-                        // squeezed); the song and the line share the rest (1 to 1.2), the line in
-                        // its middle. The song never has less than a third of the bar: the line
-                        // gives way first, and goes where less than 96 dp would be left for it.
-                        androidx.compose.ui.layout.Layout(
-                            content = {
-                                info(Modifier)
-                                Box(contentAlignment = Alignment.Center) {
-                                    AtLyrics { at -> MiniLyrics(lines, at, big = true) }
-                                }
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) { buttons() }
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) { parts, c ->
-                            val gap = 12.dp.roundToPx()
-                            val w = c.maxWidth
-                            val buttonsP = parts[2].measure(c.copy(minWidth = 0, minHeight = 0))
-                            val rest = (w - buttonsP.width - gap).coerceAtLeast(0)
-                            var infoW = maxOf(((rest - gap) / 2.2f).toInt(), w / 3).coerceAtMost(rest)
-                            var lineW = rest - infoW - gap
-                            val lineShows = lineW >= 96.dp.roundToPx()
-                            if (!lineShows) {
-                                infoW = rest
-                                lineW = 0
+        Column {
+            Row(
+                Modifier.padding(start = 8.dp, end = 4.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (inBar) {
+                    // The buttons take the room they need (a floating player's five never
+                    // squeezed); the song and the line share the rest (1 to 1.2), the line in
+                    // its middle. The song never has less than a third of the bar: the line
+                    // gives way first, and goes where less than 96 dp would be left for it.
+                    androidx.compose.ui.layout.Layout(
+                        content = {
+                            info(Modifier)
+                            Box(contentAlignment = Alignment.Center) {
+                                AtLyrics { at -> MiniLyrics(lines, at, big = true) }
                             }
-                            val infoP = parts[0].measure(androidx.compose.ui.unit.Constraints(minWidth = infoW, maxWidth = infoW, maxHeight = c.maxHeight))
-                            val lineP = if (lineShows) parts[1].measure(androidx.compose.ui.unit.Constraints(minWidth = lineW, maxWidth = lineW, maxHeight = c.maxHeight)) else null
-                            val h = maxOf(infoP.height, buttonsP.height, lineP?.height ?: 0)
-                            layout(w, h) {
-                                infoP.placeRelative(0, (h - infoP.height) / 2)
-                                lineP?.placeRelative(infoW + gap, (h - lineP.height) / 2)
-                                buttonsP.placeRelative(w - buttonsP.width, (h - buttonsP.height) / 2)
-                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) { buttons() }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { parts, c ->
+                        val gap = 12.dp.roundToPx()
+                        val w = c.maxWidth
+                        val buttonsP = parts[2].measure(c.copy(minWidth = 0, minHeight = 0))
+                        val rest = (w - buttonsP.width - gap).coerceAtLeast(0)
+                        var infoW = maxOf(((rest - gap) / 2.2f).toInt(), w / 3).coerceAtMost(rest)
+                        var lineW = rest - infoW - gap
+                        val lineShows = lineW >= 96.dp.roundToPx()
+                        if (!lineShows) {
+                            infoW = rest
+                            lineW = 0
                         }
-                    } else {
-                        info(Modifier.weight(1f))
-                        buttons()
+                        val infoP = parts[0].measure(androidx.compose.ui.unit.Constraints(minWidth = infoW, maxWidth = infoW, maxHeight = c.maxHeight))
+                        val lineP = if (lineShows) parts[1].measure(androidx.compose.ui.unit.Constraints(minWidth = lineW, maxWidth = lineW, maxHeight = c.maxHeight)) else null
+                        val h = maxOf(infoP.height, buttonsP.height, lineP?.height ?: 0)
+                        layout(w, h) {
+                            infoP.placeRelative(0, (h - infoP.height) / 2)
+                            lineP?.placeRelative(infoW + gap, (h - lineP.height) / 2)
+                            buttonsP.placeRelative(w - buttonsP.width, (h - buttonsP.height) / 2)
+                        }
                     }
+                } else {
+                    info(Modifier.weight(1f))
+                    buttons()
                 }
-                // Close under the song, and clear of the progress wave at the foot.
-                if (under) AtLyrics { at -> MiniLyrics(lines, at, big = false, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) }
             }
-            // Progress along the foot, in the seek bar's style (Settings › Appearance › Seek bar),
-            // low: a wave while it plays and flat while it rests, a line, a thick line, or the
-            // song's shape. The same on the dock's glass and on Material's solid foot.
-            MiniProgress(song, playing, Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp).height(6.dp))
+            if (under) AtLyrics { at -> MiniLyrics(lines, at, big = false, Modifier.padding(horizontal = 16.dp)) }
+            // Keep every seek style inside the rounded surface, even with a
+            // second line of lyrics or a larger text size.
+            MiniProgress(
+                song, playing, colors.play,
+                Modifier.padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 5.dp).height(6.dp),
+            )
         }
     }
 }
@@ -392,11 +414,10 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
  * dark or light foot, glass or solid.
  */
 @Composable
-private fun MiniProgress(song: Song, playing: Boolean, modifier: Modifier) {
+private fun MiniProgress(song: Song, playing: Boolean, line: Color, modifier: Modifier) {
     val style = seekStyle()
-    val line = MaterialTheme.colorScheme.primary
     // The shape's thin bars want a little more of the faint colour than a whole line does.
-    val track = androidx.compose.material3.LocalContentColor.current.copy(alpha = if (style == SeekStyle.Shape) 0.24f else 0.15f)
+    val track = androidx.compose.material3.LocalContentColor.current.copy(alpha = if (style == SeekStyle.Shape) 0.32f else 0.20f)
     val shape = rememberShape(song)
     AtPosition { position ->
         val progress = if (song.duration > 0) (position / song.duration).toFloat().coerceIn(0f, 1f) else 0f
@@ -447,7 +468,7 @@ private fun MiniLyrics(lines: List<fyi.nnx.needle.core.LyricLine>, position: Dou
     ) { text ->
         Text(
             text,
-            style = if (big) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+            style = if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Bold,
             textAlign = if (start) androidx.compose.ui.text.style.TextAlign.Start else androidx.compose.ui.text.style.TextAlign.Center,
             maxLines = 1,

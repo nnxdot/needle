@@ -20,8 +20,11 @@ const FOLD_HEIGHT: f32 = 160.;
 #[derive(Clone, Copy)]
 pub enum Step {
     ClearSearch,
+    Folders,
+    Sources,
     Palette,
     Songs,
+    Albums,
     AddFolder,
     Import,
 }
@@ -30,7 +33,10 @@ impl Step {
         match self {
             Self::ClearSearch => ("Clear search", "close"),
             Self::Palette => ("Search everything", "command"),
+            Self::Folders => ("Music folders", "folder"),
+            Self::Sources => ("Manage sources", "server"),
             Self::Songs => ("Browse songs", "songs"),
+            Self::Albums => ("Browse albums", "albums"),
             Self::AddFolder => ("Add music folder", "folder"),
             Self::Import => ("Import a library", "import"),
         }
@@ -42,6 +48,8 @@ impl Step {
                 window.focus(&this.focus);
                 this.refresh(cx);
             }
+            Self::Folders => this.navigate(Page::Folders, window, cx),
+            Self::Sources => this.navigate(Page::Sources, window, cx),
             Self::Palette => {
                 let text = this.search_text(cx);
                 this.open_palette(window, cx);
@@ -52,6 +60,7 @@ impl Step {
                 this.palette_search(cx);
             }
             Self::Songs => this.navigate(Page::Songs, window, cx),
+            Self::Albums => this.navigate(Page::Albums, window, cx),
             Self::AddFolder => this.import_folder(window, cx),
             Self::Import => this.navigate(Page::Import, window, cx),
         }
@@ -125,6 +134,20 @@ pub fn artist_groups(artists: Vec<ArtistSummary>) -> Vec<Group> {
         .collect()
 }
 
+const SONG_FILTERS: [&str; 4] = ["most-played", "recently-played", "never-played", "rated"];
+
+pub(super) fn cover_grid(width: f32, density: usize) -> (usize, f32, f32) {
+    let inner = (width - 48.).max(200.);
+    let (edge, gap) = match density {
+        0 => (122., 16.),
+        2 => (236., 26.),
+        _ => (172., 22.),
+    };
+    let columns = ((inner + gap) / (edge + gap)).floor().max(1.) as usize;
+    let tile = (inner - gap * (columns as f32 - 1.)) / columns as f32;
+    (columns, tile, gap)
+}
+
 fn initials(name: &str) -> String {
     name.split_whitespace()
         .filter(|w| !w.eq_ignore_ascii_case("the"))
@@ -146,6 +169,7 @@ impl AppView {
             Page::Sound => self.sound_view(width, cx).into_any_element(),
             Page::Import => self.import_view(width, cx).into_any_element(),
             Page::Folders => self.folders_view(cx).into_any_element(),
+            Page::Sources => self.sources_view(width, cx),
             Page::History => self.history_view(width, window, cx).into_any_element(),
             Page::Timing => self.timing_view(cx),
             Page::Doctor => self.doctor_view(width, cx),
@@ -176,11 +200,45 @@ impl AppView {
                 self.onboarding(cx).into_any_element()
             }
             Page::Home => self.home_view(width, window, cx).into_any_element(),
+            Page::Folder(_) if width >= 920. => div()
+                .flex()
+                .size_full()
+                .child(
+                    div()
+                        .w(px(226.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .border_r_1()
+                        .border_color(pal(cx).line_soft)
+                        .child(self.folders_view(cx)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(self.collection(width - 226., window, cx)),
+                )
+                .into_any_element(),
             Page::Artist(ref name) => self.artist_page(name, width, window, cx),
             _ => self.collection(width, window, cx).into_any_element(),
         };
-        // A new page shows at once: it is opened too often to wait for a fade.
+        // Content is visible and interactive on the first frame. Move the sheet's
+        // contents only on navigation, never on a search edit, scroll or refresh.
+        let arrival = self
+            .page_arrival
+            .filter(|_| motion::enabled(cx))
+            .map_or(1., |at| (at.elapsed().as_secs_f32() / 0.18).min(1.));
         let page = div()
+            .when(arrival < 1., |el| {
+                window.request_animation_frame();
+                let remaining = 1. - motion::ease_out(arrival);
+                el.relative()
+                    .top(px(5. * remaining))
+                    .opacity(1. - 0.16 * remaining)
+            })
             .flex_1()
             .min_w_0()
             .h_full()
@@ -242,7 +300,88 @@ impl AppView {
             )
     }
 
-    fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A playing row can be under the floating bar even if the scroller considers it visible.
+    /// Resolve it once per list revision or playback change, not on every frame.
+    fn playing_row(&self) -> Option<usize> {
+        let id = &self.playback.current.as_ref()?.track.id;
+        let mut summary = self.current_summary();
+        if let Some((key, row)) = &summary.playing_row
+            && key == id
+        {
+            return *row;
+        }
+        let row = self.tracks.iter().position(|t| &t.id == id);
+        summary.playing_row = Some((id.clone(), row));
+        row
+    }
+
+    fn reveal_playing(&self) {
+        if let Some(index) = self.playing_row() {
+            self.list_scroll
+                .scroll_to_item_strict(index, ScrollStrategy::Center);
+        }
+    }
+
+    fn return_to_song(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let index = self.playing_row()?;
+        let track = self.tracks.get(index)?;
+        let list = self.list_scroll.0.borrow();
+        let viewport = &list.base_handle;
+        let height = f32::from(viewport.bounds().size.height);
+        if height <= 0. || viewport.max_offset().height <= px(0.) {
+            return None;
+        }
+        let row_h = self.list_row_height();
+        let top = f32::from(viewport.offset().y) + index as f32 * row_h;
+        let visible = (height - f32::from(self.foot_room())).max(row_h);
+        if top >= -1. && top + row_h <= visible + 1. {
+            return None;
+        }
+        let p = pal(cx);
+        let name = format!("Show in this list · {}", track.title);
+        Some(
+            div()
+                .id("return-to-song")
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(34.))
+                .pl_1()
+                .pr_2()
+                .rounded_full()
+                .border_1()
+                .border_color(p.accent.opacity(0.24))
+                .bg(p.accent.opacity(0.09))
+                .cursor_pointer()
+                .hover(|s| s.bg(p.accent.opacity(0.18)))
+                .child(super::widgets::artwork_rounded(Some(track), 24., 12., cx))
+                .child(
+                    div()
+                        .max_w(px(104.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.ink)
+                        .child(track.title.clone()),
+                )
+                .child(
+                    glyph(if top < 0. { "arrow-up" } else { "arrow-down" })
+                        .size(px(14.))
+                        .text_color(p.accent),
+                )
+                .tooltip(move |w, cx| {
+                    gpui_component::tooltip::Tooltip::new(name.clone()).build(w, cx)
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.reveal_playing();
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+
+    fn header(&self, width: f32, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let count = self.matched_total;
         let duration = self.tracks_duration();
@@ -276,8 +415,7 @@ impl AppView {
             (Page::Songs, _) if !search.is_empty() => "Results".into(),
             (page, _) => page.title(),
         };
-        // Songs, Favorites, Recently added: library pages, not playlists. A plain title (with
-        // a small badge on Favorites and Recently added), counted in songs.
+        // Library pages count songs, while playlists and albums count tracks.
         let library_list = matches!(self.page, Page::Songs | Page::Favorites | Page::Recent);
         let noun = match self.page {
             Page::Albums | Page::Artist(_) => "albums",
@@ -352,7 +490,10 @@ impl AppView {
             summary.push_str(&format!(" · {} tracks", thousands(tracks)));
         }
         // The number of artists on the count line (cached per track list revision).
-        if library_list && count > 0 && count <= self.tracks.len() {
+        if (library_list || matches!(self.page, Page::Playlist(_)))
+            && count > 0
+            && count <= self.tracks.len()
+        {
             summary.push_str(&match self.tracks_artist_count() {
                 1 => " · 1 artist".to_string(),
                 n => format!(" · {} artists", thousands(n)),
@@ -386,9 +527,20 @@ impl AppView {
         };
         // Pages with a cover (album, artist, playlist); smaller covers and icon-only buttons
         // when the page is narrow.
-        let big = album_art.is_some() || artist.is_some() || playlist.is_some();
+        let favorite_art = self.page == Page::Favorites && width >= 520. && !self.tracks.is_empty();
+        let big = album_art.is_some() || artist.is_some() || playlist.is_some() || favorite_art;
         let narrow = width < 760.;
-        let tight = width < 620.;
+        let lens = match &self.page {
+            Page::Songs => Some(0),
+            Page::Collection(id) => SONG_FILTERS
+                .iter()
+                .position(|key| *key == id)
+                .map(|n| n + 1),
+            _ => None,
+        };
+        let compact_filters =
+            lens.is_some() && search.is_empty() && (650.0..810.0).contains(&width);
+        let tight = width < 620. || compact_filters;
         // Scrolled down, the header folds: the cover and the title shrink, so more of the list
         // shows. Folding makes the list taller, so its end comes nearer: only a list that still
         // scrolls the whole way with the header folded may fold. A shorter one would run out of
@@ -406,8 +558,21 @@ impl AppView {
             0.
         };
         self.header_fold.set(fold);
-        let full = if narrow { 132. } else { 196. };
+        let full = if width < 470. {
+            78.
+        } else if narrow || height < 690. {
+            124.
+        } else if favorite_art {
+            152.
+        } else {
+            196.
+        };
         let cover_size = full + (72. - full) * fold;
+        let sleeve = album_art.is_some()
+            && self.library_sleeves
+            && width >= 810.
+            && album_sleeve_fits(width, &title, full);
+        let deck = playlist.is_some() && width >= 680.;
         // Play and the rest, as Needle's pills: Play in the accent, the rest glass; under
         // the title beside a cover, else under the title and its count.
         let mut acts: Vec<AnyElement> = vec![];
@@ -533,7 +698,14 @@ impl AppView {
             }
             if let Some(rest) = Some(self.album_rest()).filter(|r| !r.is_empty()) {
                 let tip = "Add the songs of this album that are not in your library yet";
-                let button = if tight {
+                let room = width
+                    - if sleeve {
+                        cover_size * 1.64
+                    } else {
+                        cover_size
+                    }
+                    - 76.;
+                let button = if tight || room < 520. {
                     self.round_pill("album-rest", "plus", tip, false, cx)
                 } else {
                     self.pill(
@@ -607,9 +779,61 @@ impl AppView {
                 );
             }
         }
+        if let Page::Playlist(id) = &self.page {
+            let pinned = self.home_pins.contains(id);
+            let id = id.to_owned();
+            acts.push(
+                self.round_pill(
+                    "playlist-home-pin",
+                    if pinned { "pin-fill" } else { "pin" },
+                    if pinned {
+                        "Unpin from Home"
+                    } else {
+                        "Pin to Home"
+                    },
+                    pinned,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_home_pin(&id, cx)))
+                .into_any_element(),
+            );
+        }
         // The grids' own choices.
-        let controls = if self.page == Page::Artists {
-            Some(self.artist_sort_controls(tight, cx).into_any_element())
+        let controls = if let Some(selected) = lens.filter(|_| search.is_empty() && width >= 650.) {
+            let weak = cx.weak_entity();
+            Some(
+                self.choice_capsule(
+                    "library-lens",
+                    if compact_filters {
+                        &["All", "Most played", "Recent", "Unplayed", "Rated"]
+                    } else {
+                        &[
+                            "All songs",
+                            "Most played",
+                            "Recent plays",
+                            "Unplayed",
+                            "Rated",
+                        ]
+                    },
+                    selected,
+                    cx,
+                    move |i, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            let page = i
+                                .checked_sub(1)
+                                .and_then(|n| SONG_FILTERS.get(n))
+                                .map_or(Page::Songs, |key| Page::Collection((*key).into()));
+                            this.navigate(page, window, cx);
+                        });
+                    },
+                )
+                .into_any_element(),
+            )
+        } else if self.page == Page::Artists {
+            Some(
+                self.artist_sort_controls(width < 930., cx)
+                    .into_any_element(),
+            )
         } else if self.page == Page::Albums {
             // Albums: a grid, or a record crate to flip through.
             let weak = cx.entity().downgrade();
@@ -653,7 +877,55 @@ impl AppView {
                         .gap_2()
                         .children(acts)
                         .children(controls)
-                        .child(div().flex_1().min_w(px(8.)))
+                        .when(self.page != Page::Artists || width >= 930., |el| {
+                            el.child(div().flex_1().min_w(px(8.)))
+                        })
+                        .when(
+                            matches!(self.page, Page::Artists)
+                                || self.page == Page::Albums && !self.albums_crate,
+                            |el| {
+                                let weak = cx.weak_entity();
+                                let compact = self.page == Page::Artists && width < 930.;
+                                let sizes = self.choice_capsule(
+                                    "artwork-scale",
+                                    if compact {
+                                        &["S", "M", "L"]
+                                    } else {
+                                        &["Small", "Medium", "Large"]
+                                    },
+                                    self.grid_density,
+                                    cx,
+                                    move |index, _, cx| {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.grid_density = index;
+                                            this.grid_scroll
+                                                .0
+                                                .borrow()
+                                                .base_handle
+                                                .set_offset(point(px(0.), px(0.)));
+                                            if this
+                                                .library
+                                                .set_json("desktop.grid_density", &index)
+                                                .is_err()
+                                            {
+                                                this.notify("Couldn’t save cover size.");
+                                            }
+                                            cx.notify();
+                                        });
+                                    },
+                                );
+                                el.child(div().id("cover-size").flex_none().child(sizes).tooltip(
+                                    |w, cx| {
+                                        gpui_component::tooltip::Tooltip::new("Cover size")
+                                            .build(w, cx)
+                                    },
+                                ))
+                            },
+                        )
+                        .when(
+                            columns && width >= if lens.is_some() { 1050. } else { 930. },
+                            |el| el.children(self.return_to_song(cx)),
+                        )
                         .when(columns, |el| el.child(self.columns_button(cx))),
                 )
         });
@@ -662,28 +934,21 @@ impl AppView {
         } else {
             (None, actions)
         };
-        // A soft wash of the cover's own colour behind an album's, a playlist's or an
-        // artist's header (the cover's colour once Needle knows it; none before).
-        let wash_art = album_art
+        // Source headers can have artwork before any of their songs arrive.
+        // Library collections get their tint from the entire sheet instead.
+        let wash = source_page
             .as_ref()
-            .and_then(|t| t.artwork.clone())
-            .or_else(|| playlist.as_ref().and_then(|l| l.cover.clone()))
-            .or_else(|| {
-                playlist
-                    .as_ref()
-                    .and_then(|_| self.tracks.iter().find_map(|t| t.artwork.clone()))
-            })
-            .or_else(|| artist.as_ref().and_then(|_| self.page_art()));
-        let wash = wash_art
-            .and_then(|path| self.cached_look(&path))
-            .map(|look| look.vivid.opacity(if p.dark { 0.3 } else { 0.22 }));
+            .filter(|_| self.settings.music_colors)
+            .and_then(|s| s.cover.artwork.as_deref())
+            .and_then(|path| self.cached_look(path))
+            .map(|look| look.vivid.opacity(if p.dark { 0.36 } else { 0.25 }));
         let shadow = vec![BoxShadow {
             color: gpui::black().opacity(if p.dark { 0.45 } else { 0.22 }),
             offset: point(px(0.), px(12.)),
             blur_radius: px(28.),
             spread_radius: px(-8.),
         }];
-        let radius = (cover_size * 0.08).clamp(8., 16.);
+        let radius = (cover_size * 0.068).clamp(10., 18.);
         let badge = album_art
             .as_ref()
             .and_then(|t| super::lists::quality_badge("page-badge", t, false, cx));
@@ -697,6 +962,8 @@ impl AppView {
             .when(big, |el| {
                 el.pt(px(30. - 18. * fold)).pb(px(22. - 10. * fold))
             })
+            .when(height < 700., |el| el.pt_4().pb_3())
+            .relative()
             .when_some(wash, |el, color| {
                 el.bg(linear_gradient(
                     180.,
@@ -708,25 +975,57 @@ impl AppView {
                 div()
                     .flex()
                     .when(library_list, |el| el.items_center().gap_4())
-                    .when(!library_list, |el| el.items_end().gap_5())
+                    .when(favorite_art, |el| {
+                        el.gap_6().child(self.favorite_stack(cover_size, width, cx))
+                    })
+                    .when(!library_list, |el| {
+                        el.items_end()
+                            .gap(px(if width < 470. { 12. } else { 24. }))
+                            .when(width < 470., |el| el.items_center())
+                    })
                     .children(match self.page {
-                        Page::Favorites => Some(page_badge("heart-fill", p.accent, p.accent_ink)),
+                        Page::Favorites if !favorite_art => {
+                            Some(page_badge("heart-fill", p.accent, p.accent_ink))
+                        }
                         Page::Recent => Some(page_badge("recent", p.accent, p.accent_ink)),
                         _ => None,
                     })
-                    .when_some(playlist.clone(), |el, list| {
+                    .when_some(playlist.as_ref(), |el, list| {
+                        let cover = div()
+                            .relative()
+                            .flex_shrink_0()
+                            .rounded(px(radius))
+                            .shadow(shadow.clone())
+                            .child(self.playlist_cover_rounded(
+                                list.cover.as_deref(),
+                                &self.tracks,
+                                cover_size,
+                                radius,
+                                cx,
+                            ));
+                        if !deck {
+                            return el.child(cover);
+                        }
+                        let step = cover_size * 0.08;
                         el.child(
                             div()
+                                .relative()
                                 .flex_shrink_0()
-                                .rounded(px(radius))
-                                .shadow(shadow.clone())
-                                .child(self.playlist_cover_rounded(
-                                    list.cover.as_deref(),
-                                    &self.tracks,
-                                    cover_size,
-                                    radius,
-                                    cx,
-                                )),
+                                .w(px(cover_size + 2. * step))
+                                .h(px(cover_size))
+                                .children([2., 1.].map(|n| {
+                                    div()
+                                        .absolute()
+                                        .top(px(n * step * 0.61))
+                                        .left(px(n * step * 2.22))
+                                        .size(px(cover_size - n * step * 1.22))
+                                        .rounded(px(radius))
+                                        .bg(p.ink.opacity(0.12))
+                                        .border_1()
+                                        .border_color(p.ink.opacity(0.14))
+                                        .shadow_md()
+                                }))
+                                .child(cover),
                         )
                     })
                     .when_some(album_art.clone(), |el, track| {
@@ -740,20 +1039,24 @@ impl AppView {
                             .and_then(|path| {
                                 super::widgets::moving_cover("album-cover", path, cover_size)
                             });
-                        el.child(
-                            div()
-                                .flex_shrink_0()
-                                .rounded(px(if moving.is_some() { 8. } else { radius }))
-                                .shadow(shadow.clone())
-                                .child(moving.unwrap_or_else(|| {
-                                    super::widgets::artwork_rounded(
-                                        Some(&track),
-                                        cover_size,
-                                        radius,
-                                        cx,
-                                    )
-                                })),
-                        )
+                        let cover = div()
+                            .flex_shrink_0()
+                            .rounded(px(if moving.is_some() { 8. } else { radius }))
+                            .shadow(shadow.clone())
+                            .child(moving.unwrap_or_else(|| {
+                                super::widgets::artwork_rounded(
+                                    Some(&track),
+                                    cover_size,
+                                    radius,
+                                    cx,
+                                )
+                            }))
+                            .into_any_element();
+                        el.child(if sleeve {
+                            super::studio::vinyl_sleeve(cover, cover_size, 0., cx)
+                        } else {
+                            cover
+                        })
                     })
                     .when_some(artist.clone(), |el, name| {
                         el.child(
@@ -771,12 +1074,47 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_1()
+                            .when(favorite_art && fold < 0.5, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.accent)
+                                        .child(
+                                            glyph("heart-fill").size(px(15.)).text_color(p.accent),
+                                        )
+                                        .child("Your library"),
+                                )
+                            })
                             // Folded, only the name, its artist, and the buttons stay.
-                            .when(fold < 0.5, |el| el.children(self.breadcrumbs(cx)))
+                            .when(fold < 0.5 && width >= 470., |el| {
+                                el.children(self.breadcrumbs(cx))
+                            })
                             // A long name ends in "…": the pointer on it then shows it whole.
                             .child({
                                 let size = if big {
-                                    let full = if narrow { 34. } else { 44. };
+                                    let full = if width < 470. {
+                                        25.
+                                    } else if narrow || height < 690. {
+                                        34.
+                                    } else if width >= 920. {
+                                        54.
+                                    } else {
+                                        44.
+                                    };
+                                    let room = width
+                                        - if sleeve {
+                                            1.64 * cover_size
+                                        } else if deck {
+                                            1.15 * cover_size
+                                        } else {
+                                            cover_size
+                                        }
+                                        - 76.;
+                                    let full = title_size(&title, full, room);
                                     full + (26. - full) * fold
                                 } else if narrow {
                                     28.
@@ -890,41 +1228,165 @@ impl AppView {
                             .when_some(rule, |el, rule| {
                                 el.child(meta(rule, cx).text_color(p.accent).truncate())
                             })
-                            .when_some(beside_cover, |el, actions| el.child(actions.mt_4())),
+                            .when_some(beside_cover, |el, actions| {
+                                el.child(actions.mt(px(if height < 700. || width < 470. {
+                                    6.
+                                } else {
+                                    16.
+                                })))
+                            }),
                     ),
             )
             .when_some(under_title, |el, actions| el.child(actions.mt_4()))
             // Recently added: the new albums first, newest at the left, each with the day it came.
             .when(self.page == Page::Recent, |el| {
-                el.children(self.new_albums_shelf(cx))
+                el.children(self.new_albums_shelf(height, cx))
             })
     }
 
     /// Recently added: the albums of the newest songs, in the order they came, as a shelf of
     /// covers with the day on each.
-    fn new_albums_shelf(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The artwork selection is shared by the header and the page's glass tint.
+    /// Only rebuild it when a library operation changes the underlying rows.
+    pub(super) fn collection_art(&self, newest: bool) -> Vec<&needle_core::model::Track> {
+        let mut summary = self.current_summary();
+        if summary
+            .artwork_rows
+            .as_ref()
+            .is_none_or(|(mode, _)| *mode != newest)
+        {
+            summary.artwork_rows = Some((newest, album_rows(&self.tracks, newest)));
+        }
+        summary
+            .artwork_rows
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .filter_map(|&row| self.tracks.get(row))
+            .collect()
+    }
+
+    fn favorite_stack(&self, side: f32, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        let mut newest: Vec<&needle_core::model::Track> = self.tracks.iter().collect();
-        newest.sort_by_key(|t| std::cmp::Reverse(t.added_at));
-        let mut seen = std::collections::HashSet::new();
-        let albums: Vec<&needle_core::model::Track> = newest
-            .into_iter()
-            .filter(|t| !t.album.is_empty())
-            .filter(|t| seen.insert((t.album.to_lowercase(), t.display_artist().to_lowercase())))
-            .take(12)
-            .collect();
-        if albums.len() < 2 {
+        let covers = self.collection_art(false);
+        if covers.is_empty() {
+            return div()
+                .size(px(side))
+                .rounded(px(18.))
+                .bg(p.accent)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    glyph("heart-fill")
+                        .size(px(side * 0.43))
+                        .text_color(p.accent_ink),
+                )
+                .into_any_element();
+        }
+        let step = if width >= 760. { 0.49 } else { 0.27 };
+        let extent = side * (1. + step * (covers.len() - 1) as f32);
+        div()
+            .relative()
+            .w(px(extent))
+            .h(px(side))
+            .flex_shrink_0()
+            .children(covers.into_iter().enumerate().rev().map(|(i, track)| {
+                let size = side * (1. - i as f32 * 0.086);
+                let radius = size * 0.088;
+                let page = self.album_target(track);
+                let name = format!("Open {} · {}", track.album, track.display_artist());
+                div()
+                    .absolute()
+                    .id(("favorite-album", i))
+                    .top(px((side - size) / 2.))
+                    .left(px(side - size + step * side * i as f32))
+                    .size(px(size))
+                    .rounded(px(radius))
+                    .cursor_pointer()
+                    .shadow(vec![BoxShadow {
+                        color: gpui::black().opacity(0.40),
+                        offset: point(px(4.), px(7.)),
+                        blur_radius: px(18.),
+                        spread_radius: px(-3.),
+                    }])
+                    .hover(|s| s.opacity(0.87))
+                    .child(super::widgets::artwork_rounded(
+                        Some(track),
+                        size,
+                        radius,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(radius))
+                            .border_1()
+                            .border_color(gpui::white().opacity(0.21)),
+                    )
+                    .tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(name.clone()).build(w, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.navigate(page.clone(), window, cx)
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    fn new_albums_shelf(&self, height: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = pal(cx);
+        let albums = self.collection_art(true);
+        if albums.len() < 2 || height < 550. {
             return None;
         }
-        const SIDE: f32 = 150.;
+        let side = ((height - 580.) * 0.48).clamp(86., 154.);
+        let compact = height < 760.;
         let tiles: Vec<AnyElement> = albums
             .into_iter()
             .enumerate()
             .map(|(i, track)| {
-                let page = super::album_page(track);
+                let page = self.album_target(track);
+                if compact {
+                    return div()
+                        .id(("new-album-small", i))
+                        .rounded(px(11.))
+                        .flex_none()
+                        .flex()
+                        .gap_3()
+                        .items_center()
+                        .p_2()
+                        .w(px(228.))
+                        .cursor_pointer()
+                        .bg(p.ink.opacity(0.046))
+                        .border_1()
+                        .border_color(p.line_soft)
+                        .hover(|s| s.bg(p.ink.opacity(0.09)))
+                        .child(super::widgets::artwork_rounded(Some(track), 54., 7., cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(faint(added_day(track.added_at), cx).text_color(p.accent))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .truncate()
+                                        .child(track.album.clone()),
+                                )
+                                .child(meta(track.display_artist().to_string(), cx).truncate()),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.navigate(page.clone(), window, cx)
+                        }))
+                        .into_any_element();
+                }
                 div()
                     .id(("new-album", i))
-                    .w(px(SIDE))
+                    .w(px(side))
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
@@ -937,7 +1399,7 @@ impl AppView {
                             .rounded(px(10.))
                             .overflow_hidden()
                             .hover(|s| s.opacity(0.92))
-                            .child(super::widgets::artwork_rounded(Some(track), SIDE, 10., cx))
+                            .child(super::widgets::artwork_rounded(Some(track), side, 10., cx))
                             .child(
                                 div()
                                     .absolute()
@@ -946,8 +1408,8 @@ impl AppView {
                                     .px(px(6.))
                                     .py(px(1.))
                                     .rounded(px(6.))
-                                    .bg(p.accent)
-                                    .text_color(p.accent_ink)
+                                    .bg(gpui::black().opacity(0.74))
+                                    .text_color(gpui::white())
                                     .text_size(px(10.5))
                                     .font_weight(FontWeight::BOLD)
                                     .child(added_day(track.added_at)),
@@ -1170,18 +1632,18 @@ impl AppView {
             let (title, detail, steps): (String, String, &[Step]) = match &self.page {
                 _ if !search.is_empty() => (
                     format!("Nothing matches “{search}”"),
-                    "Try fewer words, or a rule such as  artist contains \"Nick\".".into(),
+                    "Try a shorter song title or an artist’s name.".into(),
                     &[Step::ClearSearch, Step::Palette],
                 ),
                 Page::Favorites => (
                     "No favorites yet".to_string(),
                     "Press the heart on any track, or drag songs onto Favorites.".to_string(),
-                    &[Step::Songs],
+                    &[Step::Albums,Step::Songs],
                 ),
                 Page::Folder(_) => (
                     "No songs in this folder".into(),
-                    "Needle lists music it has scanned. Check for changes in Settings › Library if you added files here.".into(),
-                    &[Step::Songs],
+                    "Choose Check for changes in Folders to scan for new music.".into(),
+                    &[Step::Folders,Step::Songs],
                 ),
                 Page::Recent => (
                     "Nothing added in the last 30 days".into(),
@@ -1190,8 +1652,8 @@ impl AppView {
                 ),
                 Page::Source { name, .. } => (
                     format!("No songs from {name} yet"),
-                    "Needle is getting the list of songs, or the server has none. Check Settings › Plugins.".into(),
-                    &[Step::Songs],
+                    "Check whether this source is signed in and has finished syncing.".into(),
+                    &[Step::Sources,Step::Songs],
                 ),
                 Page::Playlist(_) => (
                     "This playlist is empty".into(),
@@ -1203,7 +1665,11 @@ impl AppView {
                     "Add a folder with music, or bring your library over from iTunes, Spotify, or Last.fm.".into(),
                     &[Step::AddFolder, Step::Import],
                 ),
-                _ => ("Nothing to show yet".into(), "Your songs are one click away.".into(), &[Step::Songs]),
+                Page::Collection(key) if key=="rated" => ("No ratings yet".into(), "Give a song a star rating or mark it as a favorite to see it here.".into(), &[Step::Songs]),
+                Page::Collection(key) if key=="never-played" => ("No unplayed songs".into(), "You’ve played everything in this collection.".into(), &[Step::Albums, Step::AddFolder]),
+                Page::Collection(key) if key=="recently-played" => ("No recent plays".into(), "Songs you’ve played in the last 30 days will appear here.".into(), &[Step::Albums,Step::Songs]),
+                Page::Collection(key) if key=="most-played" => ("No plays yet".into(), "Play a song to start building your most played list.".into(), &[Step::Albums, Step::Songs]),
+                _ => ("Nothing to show yet".into(), "Browse the songs in your library.".into(), &[Step::Songs]),
             };
             self.problem(title, detail, steps, cx).into_any_element()
         } else {
@@ -1247,7 +1713,7 @@ impl AppView {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.header(width, cx))
+            .child(self.header(width, f32::from(window.viewport_size().height), cx))
             .children(self.folder_strip(cx))
             .children(self.playlist_tools(cx))
             .when_some(
@@ -1314,7 +1780,36 @@ impl AppView {
             .gap_2()
             .pb_20()
             .px_10()
-            .child(glyph("search").size(px(28.)).text_color(p.ink_3).mb_2())
+            .child(
+                div()
+                    .flex_none()
+                    .mb_2()
+                    .size(px(52.))
+                    .rounded(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(p.accent_soft)
+                    .child(
+                        glyph(if !self.search_text(cx).is_empty() {
+                            "search"
+                        } else {
+                            match &self.page {
+                                Page::Favorites => "heart",
+                                Page::Folder(_) => "folder",
+                                Page::Playlist(_) => "playlist",
+                                Page::Recent => "recent",
+                                Page::Source { .. } => "server",
+                                Page::Collection(key) => {
+                                    super::more_collection(key).map_or("songs", |c| c.2)
+                                }
+                                _ => "songs",
+                            }
+                        })
+                        .size(px(24.))
+                        .text_color(p.accent),
+                    ),
+            )
             .child(
                 div()
                     .text_size(px(15.))
@@ -1450,6 +1945,9 @@ impl AppView {
         };
         let columns = self.visible_columns(width, album_view);
         let spare = super::columns::spare(width, &columns);
+        let fits =
+            super::columns::table_fits(width, &columns, album_view, self.list_row_height() < 50.);
+        // Only unbounded lists should measure at the longest unbroken filename.
         // Columns that do not fit: the rows keep the width they need (the title at its
         // least) and scroll sideways in the card, the header with them. The list measures
         // that width itself (its rows' least width), so nothing is cut at the card's edge.
@@ -1463,7 +1961,7 @@ impl AppView {
             )
         };
         // Truly wider than the card (not a pixel of rounding): only then the bar.
-        let wide = (drawn_w > 0. && laid > drawn_w + 2.).then_some(laid);
+        let wide = (!fits && drawn_w > 0. && laid > drawn_w + 2.).then_some(laid);
         if m.wide.get() != wide {
             m.wide.set(wide);
             _window.request_animation_frame();
@@ -1547,7 +2045,15 @@ impl AppView {
                 ),
             )
             .when(!album_view, |el| {
-                el.child(div().w(px(ROW_COVER)).flex_shrink_0())
+                el.child(
+                    div()
+                        .w(px(if self.list_row_height() < 50. {
+                            26.
+                        } else {
+                            ROW_COVER
+                        }))
+                        .flex_shrink_0(),
+                )
             })
             .child(
                 div()
@@ -1614,7 +2120,11 @@ impl AppView {
                 }),
             )
             .track_scroll(self.list_scroll.clone())
-            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+            .with_horizontal_sizing_behavior(if fits {
+                ListHorizontalSizingBehavior::FitList
+            } else {
+                ListHorizontalSizingBehavior::Unconstrained
+            })
             .flex_1()
             .pb(px(room_under)),
             &self.list_scroll,
@@ -2122,10 +2632,7 @@ impl AppView {
             return self.crate_view(width, cx);
         }
         let artists = self.page == Page::Artists;
-        let gap = 22.;
-        let inner = (width - 48.).max(200.);
-        let columns = ((inner + gap) / (172. + gap)).floor().max(1.) as usize;
-        let tile = (inner - gap * (columns as f32 - 1.)) / columns as f32;
+        let (columns, tile, gap) = cover_grid(width, self.grid_density);
         let rows = self.groups.len().div_ceil(columns);
         let list = uniform_list(
             "group-grid",
@@ -2368,6 +2875,59 @@ fn long_duration(seconds: f64) -> String {
     }
 }
 
+/// Estimate title width before clipping. Keep the title on one line as the header folds.
+fn title_size(title: &str, full: f32, room: f32) -> f32 {
+    let em = title
+        .chars()
+        .map(|c| {
+            if c.is_whitespace() {
+                0.32
+            } else if c.is_ascii_lowercase() {
+                0.55
+            } else if c.is_ascii() {
+                0.72
+            } else {
+                1.0
+            }
+        })
+        .sum::<f32>();
+    (room / em.max(1.)).clamp(25., full)
+}
+
+fn album_sleeve_fits(width: f32, title: &str, side: f32) -> bool {
+    let space = width - 76. - side * 1.64;
+    space >= 320. && title_size(title, 44., space) >= 32.
+}
+
+fn album_rows(tracks: &[needle_core::model::Track], newest: bool) -> Vec<usize> {
+    let mut rows: Vec<_> = if newest {
+        (0..tracks.len()).collect()
+    } else {
+        Vec::new()
+    };
+    rows.sort_by_key(|&i| std::cmp::Reverse(tracks[i].added_at));
+    let remaining = if newest { 0 } else { tracks.len() };
+    let mut seen = std::collections::HashSet::new();
+    rows.into_iter()
+        .chain(0..remaining)
+        .filter(|&i| {
+            let t = &tracks[i];
+            if t.album.trim().is_empty()
+                || (!newest && t.artwork.as_deref().is_none_or(str::is_empty))
+            {
+                return false;
+            }
+            let artist = if t.album_artist.is_empty() {
+                &t.artist
+            } else {
+                &t.album_artist
+            };
+            seen.insert((t.album.to_lowercase(), artist.to_lowercase()))
+        })
+        .take(if newest { 12 } else { 3 })
+        .collect()
+}
+
 /// The day a song came: "Today", "Yesterday", a weekday this week, else "2 Dec".
 fn added_day(timestamp: i64) -> String {
     use chrono::{Datelike, Local};
@@ -2432,5 +2992,70 @@ impl AppView {
             blur_radius: px(16.),
             spread_radius: px(-6.),
         }]
+    }
+}
+
+#[cfg(test)]
+mod cover_grid_tests {
+    use super::{SONG_FILTERS, cover_grid};
+
+    #[test]
+    fn covers_group_by_album_artist_and_follow_the_active_shelf() {
+        let track = |album: &str, artist: &str, added_at: i64| needle_core::model::Track {
+            album: album.into(),
+            album_artist: "Various".into(),
+            artist: artist.into(),
+            added_at,
+            artwork: Some(format!("{artist}.jpg")),
+            ..Default::default()
+        };
+        let mut rows = vec![
+            track("One", "A", 1),
+            track("Two", "B", 4),
+            track("ONE", "C", 5),
+            track("Three", "D", 2),
+            track("Four", "B", 3),
+            track("", "A", 8),
+        ];
+        rows[3].artwork = None;
+        assert_eq!(super::album_rows(&rows, false), vec![0, 1, 4]);
+        assert_eq!(super::album_rows(&rows, true), vec![2, 1, 4, 3]);
+        assert!(super::album_rows(&[], false).is_empty());
+    }
+
+    #[test]
+    fn sleeve_leaves_space_for_long_album_titles() {
+        assert!(super::album_sleeve_fits(900., "Daybreak", 196.));
+        assert!(!super::album_sleeve_fits(
+            840.,
+            "The longest title in the whole wide world",
+            196.
+        ));
+        assert_eq!(super::title_size("冬の夜のピアノ", 44., 100.), 25.);
+        assert_eq!(super::title_size("", 44., 420.), 44.);
+    }
+
+    #[test]
+    fn cover_choices_use_all_available_space_at_each_width() {
+        for width in [248., 425., 630., 845., 1080., 1392., 2760.] {
+            let mut prior = usize::MAX;
+            for density in 0..3 {
+                let (n, tile, gap) = cover_grid(width, density);
+                assert!(n >= 1 && n <= prior && tile > 0.);
+                assert!((tile * n as f32 + gap * (n - 1) as f32 - (width - 48.)).abs() < 0.01);
+                prior = n;
+            }
+        }
+        assert_eq!(cover_grid(930., 99), cover_grid(930., 1));
+        assert_eq!(cover_grid(0., 2).0, 1);
+    }
+
+    #[test]
+    fn all_song_filters_have_distinct_library_rules() {
+        let keys: std::collections::HashSet<_> = SONG_FILTERS.into_iter().collect();
+        assert_eq!(keys.len(), SONG_FILTERS.len());
+        for key in keys {
+            assert!(super::super::more_collection(key).is_some());
+        }
     }
 }

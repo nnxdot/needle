@@ -48,6 +48,16 @@ const MAX_PLAYLIST_ANSWER: u64 = if cfg!(target_pointer_width = "32") {
 } else {
     MAX_ANSWER
 };
+/// Legacy Subsonic 1.13 challenge response, mandated by the wire protocol
+/// (https://www.subsonic.org/pages/api.jsp). Never use it to store credentials.
+/// Feed the two slices separately to avoid an extra plaintext password buffer.
+pub(crate) fn legacy_token(password: &str, salt: &str) -> String {
+    let mut digest = md5::Context::new();
+    digest.consume(password.as_bytes());
+    digest.consume(salt.as_bytes());
+    format!("{:x}", digest.compute())
+}
+
 /// The API version Needle speaks: 1.13.0 brought salted passwords.
 const API_VERSION: &str = "1.16.1";
 
@@ -347,13 +357,12 @@ impl Subsonic {
 
     // Talking to the server.
 
-    /// The server's address and the sign-in part of requests, read once for all the requests
-    /// of one task (a page of songs and its cover links). The password itself is never sent:
-    /// only a salted hash of it.
+    /// Read credentials once for a task (e.g. a page of songs and its covers).
+    /// Each individual REST request gets its own salt and token.
     fn session(&self) -> Result<Session, String> {
-        use rand::Rng;
         let password = self
             .password()
+            .map(zeroize::Zeroizing::new)
             .ok_or_else(|| "Sign in to your server first".to_string())?;
         let settings = self.settings();
         let setting = |key: &str| {
@@ -363,18 +372,10 @@ impl Subsonic {
                 .unwrap_or_default()
                 .to_string()
         };
-        let salt: String = rand::thread_rng()
-            .sample_iter(&rand::distributions::Alphanumeric)
-            .take(12)
-            .map(char::from)
-            .collect();
-        let token = format!("{:x}", md5::compute(format!("{password}{salt}")));
         Ok(Session {
             server: setting("server"),
-            auth: format!(
-                "u={}&t={token}&s={salt}&v={API_VERSION}&c=Needle&f=json",
-                encode(&setting("username"))
-            ),
+            username: encode(&setting("username")),
+            password,
         })
     }
 
@@ -493,12 +494,19 @@ fn read_only(playlist: &Value, me: &str) -> bool {
 /// What every request to the server needs (see `Subsonic::session`).
 struct Session {
     server: String,
-    auth: String,
+    username: String,
+    password: zeroize::Zeroizing<String>,
 }
 
 impl Session {
     fn link(&self, method: &str, params: &[(&str, String)]) -> String {
-        let mut url = format!("{}/rest/{method}.view?{}", self.server, self.auth);
+        use rand::Rng;
+        let salt = format!("{:032x}", rand::rngs::OsRng.r#gen::<u128>());
+        let token = legacy_token(&self.password, &salt);
+        let mut url = format!(
+            "{}/rest/{method}.view?u={}&t={token}&s={salt}&v={API_VERSION}&c=Needle&f=json",
+            self.server, self.username
+        );
         for (key, value) in params {
             url += &format!("&{key}={}", encode(value));
         }
@@ -915,6 +923,35 @@ mod tests {
                 &[("id", server.playlists().unwrap()[0].id.clone())],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn separate_subsonic_requests_get_distinct_tokens() {
+        let session = Session {
+            server: "https://example.invalid".into(),
+            username: "test".into(),
+            password: zeroize::Zeroizing::new(uuid::Uuid::new_v4().to_string()),
+        };
+        let auth = || {
+            reqwest::Url::parse(&session.link("ping", &[]))
+                .unwrap()
+                .query_pairs()
+                .into_owned()
+                .collect::<HashMap<_, _>>()
+        };
+        let a = auth();
+        let b = auth();
+        assert!(a["s"] != b["s"] && a["t"] != b["t"]);
+        assert!(!a.contains_key("p"));
+    }
+
+    #[test]
+    fn token_matches_subsonics_published_example() {
+        // Interoperability vector from https://www.subsonic.org/pages/api.jsp
+        assert_eq!(
+            legacy_token("sesame", "c19b2d"),
+            "26719a1196d2a940705a59634eb18eab"
+        );
     }
 
     #[test]

@@ -256,6 +256,10 @@ impl AppView {
         });
         None
     }
+    pub(super) fn measuring_cover(&self, path: &str) -> bool {
+        self.looks.pending.contains(path)
+    }
+
     /// A look that is already measured, without starting a measurement.
     pub(super) fn cached_look(&self, path: &str) -> Option<Look> {
         self.looks.map.get(path).cloned().flatten()
@@ -268,8 +272,37 @@ impl AppView {
     /// The picture that belongs to the current page: an album's cover or an artist's photo.
     pub(super) fn page_art(&self) -> Option<String> {
         match &self.page {
+            super::Page::Favorites | super::Page::Recent => self
+                .collection_art(self.page == super::Page::Recent)
+                .into_iter()
+                .find_map(|t| t.artwork.clone()),
             super::Page::Album { .. } => self.tracks.first().and_then(|t| t.artwork.clone()),
             super::Page::Artist(name) => self.artist_images.get(name).cloned().flatten(),
+            super::Page::Playlist(id) => self
+                .playlists
+                .iter()
+                .find(|list| &list.id == id)
+                .and_then(|list| list.cover.clone())
+                .or_else(|| self.playlist_art.get(id)?.first().cloned())
+                .or_else(|| self.tracks.iter().find_map(|song| song.artwork.clone())),
+            super::Page::Home if self.featured_home => self
+                .home_pins
+                .iter()
+                .filter_map(|id| self.playlists.iter().find(|list| list.id == *id))
+                .nth(self.home_slot)
+                .and_then(|list| {
+                    list.cover
+                        .clone()
+                        .or_else(|| self.playlist_art.get(&list.id)?.first().cloned())
+                })
+                .or_else(|| {
+                    let home = self.home.as_ref()?;
+                    home.recent
+                        .first()
+                        .or_else(|| home.added.first())?
+                        .artwork
+                        .clone()
+                }),
             _ => None,
         }
     }
@@ -371,7 +404,7 @@ impl AppView {
     /// Room a page leaves at its foot, so its end scrolls out from under the floating player.
     pub(super) fn foot_room(&self) -> Pixels {
         if self.floating() && !self.settings.layout.player_on_top {
-            px(super::player2::HEIGHT + 28.)
+            px(super::player2::HEIGHT + 42.)
         } else {
             px(0.)
         }
@@ -429,10 +462,11 @@ impl AppView {
 
     /// Move the app palette toward the playing cover's colours. Called once per frame.
     pub(super) fn update_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // An album or artist page takes that album's or artist's colour; elsewhere the
-        // playing song's cover leads.
+        // The open player and its queue always follow the song. Restore the
+        // browsing surface's own colours when the player closes.
         let tint = if self.settings.music_colors {
-            match self.page_art() {
+            let browse = !self.big && !self.immersive;
+            match browse.then(|| self.page_art()).flatten() {
                 Some(path) => self.look(&path).map(|l| l.vivid),
                 None => match self.shown_item().map(|c| c.track) {
                     // A video of a song before its song's cover is known: the theme's own
@@ -473,6 +507,15 @@ impl AppView {
             target.canvas = target.canvas.opacity(if target.dark { 0.62 } else { 0.7 });
         }
         target.glass = self.glass_look();
+        if self.fixed_amber {
+            target.accent = rgb(if target.dark { 0xe2b46c } else { 0x895008 }).into();
+            target.accent_ink = if target.dark {
+                rgb(0x231913).into()
+            } else {
+                gpui::white()
+            };
+            target.accent_soft = target.accent.opacity(if target.dark { 0.18 } else { 0.12 });
+        }
         let shown = theme::pal(cx);
         if target != self.fade.to {
             // Switching dark and light snaps; covers fade.
@@ -483,6 +526,9 @@ impl AppView {
                 started: Instant::now(),
             };
         }
+        if !motion::enabled(cx) {
+            self.fade.from = self.fade.to;
+        }
         let t = (self.fade.started.elapsed().as_secs_f32() * 1000. / FADE_MS).min(1.);
         let now = if t >= 1. {
             self.fade.to
@@ -492,73 +538,48 @@ impl AppView {
         if now != shown {
             theme::apply(now, cx);
         }
-        if t < 1. {
+        if t < 1. && self.fade.from != self.fade.to {
             window.request_animation_frame();
         }
     }
 
-    /// A soft glow of colour across the top of a page: the blurred cover when there is one,
-    /// otherwise the palette's glow colour. `strength` is 0–1.
-    pub(super) fn backdrop(
+    /// One feathered image across the page, independent of the window material.
+    fn backdrop(
         &mut self,
         path: Option<&str>,
         height: f32,
         strength: f32,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> AnyElement {
         let p = theme::pal(cx);
         let look = path.and_then(|path| self.look(path));
         let fit = look.as_ref().map_or(1., |l| l.strength(p.dark));
-        let base_alpha = (if p.dark { 0.42 } else { 0.34 } * strength).min(0.66) * fit;
-        // The glow fades out by itself, to nothing at its lower edge: no layer of the page's
-        // colour over it (a see-through page colour, as glass has, never covered it whole, so
-        // its lower edge showed as a line across the page).
+        let base = (if p.dark { 0.54 } else { 0.37 } * strength).min(0.72) * fit;
+        let measuring = path.is_some_and(|key| self.looks.pending.contains(key));
         let glow = div().absolute().top_0().left_0().right_0().h(px(height));
-        match look.and_then(|l| l.blur) {
-            // GPUI cannot fade a picture: copies of it stacked, each cut at its own lower edge
-            // on a whole pixel, each a little see-through, give a fade in steps too small to
-            // see. Each copy's strength is worked out so the glow follows a smooth curve
-            // down to (almost exactly) nothing at the lower edge, with no step where it ends.
-            Some(blur) => {
-                const LAYERS: usize = 64;
-                let base = base_alpha.clamp(0., 0.95);
-                // How strong the glow is in band `j` (1 at the top to LAYERS at the foot).
-                let target = |j: usize| {
-                    let t = (j as f32 - 0.5) / LAYERS as f32;
-                    base * (1. - t).powi(2)
-                };
-                glow.children((1..=LAYERS).map(|j| {
-                    // Band j is under the copies j..LAYERS; copy j adds what band j needs
-                    // beyond band j + 1.
-                    let below = if j < LAYERS { target(j + 1) } else { 0. };
-                    let each = (1. - (1. - target(j)) / (1. - below)).clamp(0., 1.);
-                    let cut = (height * j as f32 / LAYERS as f32).round().max(1.);
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(cut))
-                        .overflow_hidden()
-                        .opacity(each)
-                        .child(
-                            img(blur.clone())
-                                .absolute()
-                                .top(px(-height * 0.25))
-                                .left_0()
-                                .w_full()
-                                .h(px(height * 1.5))
-                                .object_fit(ObjectFit::Cover),
-                        )
-                }))
-            }
-            // Straight down to nothing at its lower edge (a slanted one stopped short of
-            // nothing there).
-            None => glow.bg(linear_gradient(
+        let blur = look
+            .and_then(|l| l.blur)
+            .or_else(|| self.page_light.waiting_background(measuring));
+        if let Some(file) = blur {
+            let layers =
+                self.page_light
+                    .layers(Some((file, super::art_fade::Finish::Header)), window, cx);
+            glow.children(layers.map(move |(img_data, alpha)| {
+                img(img_data)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill)
+                    .opacity(base * alpha)
+            }))
+        } else {
+            self.page_light.clear(window, cx);
+            glow.bg(linear_gradient(
                 180.,
                 linear_color_stop(p.glow.opacity((0.28 * strength).min(0.4)), 0.),
                 linear_color_stop(p.glow.opacity(0.), 1.),
-            )),
+            ))
         }
         .into_any_element()
     }
@@ -656,9 +677,9 @@ impl AppView {
             (true, _) => (0.8, (0.55, 0.08), if d { (0.3, 0.65) } else { (0.55, 0.8) }),
             (false, true) => (0.7, (0.45, 0.06), if d { (0.2, 0.5) } else { (0.4, 0.65) }),
             (false, false) => (
-                0.55,
-                (0.35, 0.05),
-                if d { (0.1, 0.35) } else { (0.25, 0.5) },
+                0.65,
+                (0.38, 0.06),
+                if d { (0.06, 0.50) } else { (0.24, 0.58) },
             ),
         };
         let layer = div()
@@ -726,9 +747,39 @@ impl AppView {
         )
     }
 
+    /// The header stops at the list and the inspector. Put the colour on
+    /// the sheet so neither edge can cut it off, even as the header folds.
+    pub(super) fn collection_tint(&self, cx: &App) -> Option<Div> {
+        if !self.settings.music_colors {
+            return None;
+        }
+        let height = match self.page {
+            super::Page::Album { .. } | super::Page::Playlist(_) => 365.,
+            super::Page::Favorites | super::Page::Recent => 465.,
+            _ => return None,
+        };
+        let look = self.cached_look(&self.page_art()?)?;
+        let color = look
+            .vivid
+            .opacity(if theme::pal(cx).dark { 0.36 } else { 0.25 });
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(height))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(color, 0.),
+                    linear_color_stop(color.opacity(0.), 1.),
+                )),
+        )
+    }
+
     /// The glow behind the current page: an album's or artist's own picture on their pages,
     /// otherwise the playing song's cover.
-    pub(super) fn page_backdrop(&mut self, cx: &App) -> AnyElement {
+    pub(super) fn page_backdrop(&mut self, window: &mut Window, cx: &mut App) -> AnyElement {
         let shown = self.shown_item();
         let playing = self
             .settings
@@ -742,18 +793,28 @@ impl AppView {
                 if self.page_art().is_some()
                     || (self.artist_view.name == *name && self.artist_view.banner.is_some()) =>
             {
+                self.page_light.clear(window, cx);
                 return div().into_any_element();
             }
-            super::Page::Album { .. } if self.page_art().is_some() => (self.page_art(), 460., 1.45),
+            super::Page::Album { .. } if self.page_art().is_some() => (self.page_art(), 520., 1.45),
             super::Page::Artist(_) => (playing, 380., 1.),
+            super::Page::Home if self.featured_home && self.settings.music_colors => {
+                (self.page_art().or(playing), 525., 1.45)
+            }
             super::Page::Home => (playing, 440., 1.),
-            _ => (playing, 300., 0.55),
+            super::Page::Favorites | super::Page::Recent | super::Page::Playlist(_)
+                if self.settings.music_colors =>
+            {
+                (self.page_art().or(playing), 560., 1.15)
+            }
+            _ => (playing, 365., 0.77),
         };
         // Ambient paints the whole window instead; no band on top of it.
         if self.ambient_look() || (path.is_none() && !self.settings.music_colors) {
+            self.page_light.clear(window, cx);
             return div().into_any_element();
         }
-        self.backdrop(path.as_deref(), height, strength, cx)
+        self.backdrop(path.as_deref(), height, strength, window, cx)
     }
 
     /// Whether the page shown is scrolled down from its top.

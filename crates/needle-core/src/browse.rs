@@ -546,8 +546,12 @@ impl Library {
                  ) WHERE art IS NOT NULL LIMIT 1
              ) FROM decades ORDER BY start DESC",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?, r.get(2)?)))?;
+        rows.map(|row| {
+            let (decade, count, art) = row?;
+            Ok((decade, usize::try_from(count)?, art))
+        })
+        .collect()
     }
 }
 

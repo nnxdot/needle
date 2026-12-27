@@ -6,17 +6,28 @@ use gpui_component::{
 };
 use needle_core::query::{self, SuggestionKind};
 
+/// The rule engine offers examples for an empty field. Leave the search
+/// view unobstructed until there is something to complete.
+fn completions(
+    library: &needle_core::database::Library,
+    text: &str,
+    cursor: usize,
+) -> Vec<query::Suggestion> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    query::suggest_with_library(library, text, cursor, 4)
+}
+
 impl AppView {
     pub(super) fn update_suggestions(&mut self, cx: &mut Context<Self>) {
-        let state = self.search.read(cx);
+        self.suggestion_active = None;
         if !self.search_focused {
             self.suggestions.clear();
             return;
         }
-        let text = state.value().to_string();
-        let cursor = state.cursor().min(text.len());
-        self.suggestions = query::suggest_with_library(&self.library, &text, cursor, 8);
-        self.suggestion_active = None;
+        let state = self.search.read(cx);
+        self.suggestions = completions(&self.library, state.value().as_ref(), state.cursor());
     }
 
     pub(super) fn accept_suggestion(
@@ -122,7 +133,7 @@ impl AppView {
             };
             div()
                 .id(("suggestion", index))
-                .h(px(32.))
+                .h(px(37.))
                 .px_2()
                 .rounded(px(super::glass::ROW_IN_PANE))
                 .flex()
@@ -131,7 +142,18 @@ impl AppView {
                 .cursor_pointer()
                 .when(active, |el| el.bg(super::glass::active_fill(&p)))
                 .map(|el| super::glass::hover_row(el, super::glass::ROW_IN_PANE, cx))
-                .child(faint(kind, cx).w(px(58.)).flex_shrink_0())
+                .child(
+                    div().w(px(65.)).flex_none().flex().items_center().child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(if active { p.accent } else { p.ink_2 })
+                            .rounded(px(6.))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .bg(if active { p.accent_soft } else { p.raised })
+                            .child(kind),
+                    ),
+                )
                 .child(
                     div()
                         .flex_shrink_0()
@@ -159,7 +181,7 @@ impl AppView {
         Some(
             div()
                 .absolute()
-                .top(px(if above { 0. } else { 32. }))
+                .top(px(if above { 0. } else { 37. }))
                 .left_0()
                 .child(
                     deferred(
@@ -173,7 +195,7 @@ impl AppView {
                                     .when(above, |el| el.mb_1())
                                     .when(!above, |el| el.mt_1())
                                     .w(width)
-                                    .p_1()
+                                    .p_2()
                                     .map(|el| {
                                         super::glass::pane(el, 14., 14., cx.theme().popover, cx)
                                     })
@@ -193,5 +215,25 @@ impl AppView {
                     .with_priority(1),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{completions, SuggestionKind};
+    use needle_core::database::Library;
+
+    #[test]
+    fn empty_search_stays_clear_but_rules_still_complete() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        for text in ["", "   ", "\t\u{3000}"] {
+            assert!(completions(&library, text, text.len()).is_empty());
+        }
+        for text in ["rating >", "art"] {
+            let rows = completions(&library, text, text.len());
+            assert!((1..=4).contains(&rows.len()));
+            assert!(rows.iter().all(|row| row.kind != SuggestionKind::Example));
+        }
     }
 }
