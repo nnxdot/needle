@@ -23,7 +23,7 @@ struct LyricsView: View {
         switch kind {
         case .side: 17
         case .big: 26
-        case .mini: 15
+        case .mini: 20
         case .immersive: 34
         case .stage: 52
         }

@@ -562,11 +562,13 @@ struct MainWindow: View {
     }
 
     private func findSuggestions(_ text: String) {
+        suggestions = []
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let core = store.core
         let units = UInt32(text.utf16.count)
         Task {
             let found = await Task.detached { core.suggest(input: text, cursor: units) }.value
-            if store.search == text { suggestions = found }
+            if store.search == text { suggestions = Array(found.prefix(4)) }
         }
     }
 

@@ -225,6 +225,7 @@ struct SongsPage: View {
             }
             .padding(.trailing, panelInset)
         }
+        .background(alignment: .top) { collectionBackdrop }
         .task(id: Key(route: route, search: store.search, sort: store.sortField, ascending: store.sortAscending,
                       offset: model.offset, version: store.libraryVersion,
                       // A source's page reads again at once when its account changes.
@@ -242,6 +243,23 @@ struct SongsPage: View {
             let core = store.core
             Task.detached { core.wantCovers(ids: Array(ids)) }
         }
+    }
+
+    // The tint belongs to the whole page, including the space under the
+    // inspector. Its fade stays continuous while the album header folds.
+    @ViewBuilder
+    private var collectionBackdrop: some View {
+        if route.isAlbumPage, let album = model.tracks.first {
+            HeaderBackdrop(path: album.artwork, seed: album.album + album.displayAlbumArtist, height: 520)
+        } else if let playlist = store.pagePlaylist, case .playlist = route {
+            HeaderBackdrop(path: playlist.artwork ?? firstCover, seed: playlist.name, height: 465)
+        } else if (route == .favorites || route == .recent), store.search.isEmpty, let path = firstCover {
+            HeaderBackdrop(path: path, seed: route.title, height: 410).opacity(0.78)
+        }
+    }
+
+    private var firstCover: String? {
+        model.tracks.prefix(32).lazy.compactMap(\.artwork).first
     }
 
     private struct Key: Hashable {
@@ -359,7 +377,7 @@ struct SongsHeader: View {
                 if !store.headerFolded {
                     Text("Album").font(.needle(.callout).weight(.semibold)).foregroundStyle(colors.ink2)
                 }
-                Text(title).font(store.display(store.headerFolded ? 22 : 44)).tracking(store.displayTracking(store.headerFolded ? 22 : 44)).lineLimit(store.headerFolded ? 1 : 2).foregroundStyle(colors.ink)
+                Text(title).font(store.display(store.headerFolded ? 22 : 44)).tracking(store.displayTracking(store.headerFolded ? 22 : 44)).lineLimit(store.headerFolded ? 1 : 2).minimumScaleFactor(0.78).padding(.bottom, 3).foregroundStyle(colors.ink)
                 Button(album.displayAlbumArtist) { store.navigate(Streaming.shared.albumArtistRoute(album)) }
                     .buttonStyle(.plain)
                     .font(.needle(.title2).weight(.medium))
@@ -381,7 +399,6 @@ struct SongsHeader: View {
         // Folds at once, never in an animation: the header sits over the table, and a header
         // that shrank over 300 ms pulled the songs away from the pointer mid-scroll.
         .padding(.trailing, panelInset)
-        .background(alignment: .top) { HeaderBackdrop(path: album.artwork, seed: seed) }
         .task(id: album.artwork ?? seed) {
             let color = await Covers.pageColor(album.artwork, seed: seed)
             store.setPageTint(color, for: route)
@@ -410,6 +427,8 @@ struct SongsHeader: View {
                     .font(big ? store.display(40) : store.display(28))
                     .tracking(store.displayTracking(big ? 40 : 28))
                     .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                    .padding(.bottom, 3)
                     .foregroundStyle(colors.ink)
                 if let album {
                     Button(album.displayAlbumArtist) { store.navigate(Streaming.shared.albumArtistRoute(album)) }
@@ -445,12 +464,6 @@ struct SongsHeader: View {
         .padding(.horizontal, 24)
         .padding(.top, big ? 26 : 18)
         .padding(.bottom, big ? 20 : 12)
-        .background(alignment: .top) {
-            if big {
-                LinearGradient(colors: [colors.glow.opacity(colors.dark ? 0.28 : 0.2), .clear], startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea()
-            }
-        }
         .confirmationDialog("Delete this playlist?", isPresented: $confirmDelete) {
             Button("Delete Playlist", role: .destructive) { deletePlaylist() }
         } message: {

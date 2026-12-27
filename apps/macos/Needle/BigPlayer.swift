@@ -895,6 +895,7 @@ struct MiniPlayer: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @AppStorage("mini-on-top") private var onTop = true
     @AppStorage("mini-view") private var view = "cover"
+    @AppStorage("mini-large-art") private var largeArt = true
     @AppStorage(SongFormat.key) private var songFormat = true
     @State private var hovering = false
     private let side: CGFloat = 300
@@ -908,10 +909,13 @@ struct MiniPlayer: View {
     var body: some View {
         let p = store.playback
         VStack(spacing: 0) {
-            cover(p)
-            if view != "cover" { below }
+            if view == "cover" && largeArt {
+                cover(p)
+            } else {
+                compact(p)
+            }
         }
-        .frame(width: side)
+        .frame(width: view == "cover" && largeArt ? side : 344)
         .background {
             ZStack {
                 Color.black
@@ -954,22 +958,7 @@ struct MiniPlayer: View {
     /// controls at the foot.
     private func controls(_ p: MacPlayback?) -> some View {
         VStack(spacing: 0) {
-            // Round glass buttons, as the big player's (each its own, no bar round them).
-            HStack(spacing: 8) {
-                Button { dismissWindow(id: "mini") } label: { miniRound("xmark") }
-                    .help("Close the mini player")
-                    .accessibilityLabel("Close the mini player")
-                Spacer()
-                Button { onTop.toggle() } label: { miniRound(onTop ? "pin.fill" : "pin", turned: true) }
-                    .help(onTop ? "Unpin: other windows can cover the mini player" : "Pin: keep the mini player above other windows")
-                    .accessibilityLabel(onTop ? "Unpin the mini player" : "Pin the mini player")
-                menu
-                    .frame(width: 28, height: 28)
-                    .playerGlass(Circle(), interactive: true)
-            }
-            .font(.system(size: 12, weight: .semibold))
-            .padding(.horizontal, 10)
-            .padding(.top, 10)
+            windowButtons
             Spacer(minLength: 0)
             VStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -979,24 +968,7 @@ struct MiniPlayer: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                // The seek bar in the listener's style, with both times and the badge.
-                SeekBar(light: true, foot: true, format: songFormat ? store.playingFormat : nil,
-                        formatDetail: store.playingFormatDetail, level: p?.qualityLevel ?? "")
-                HStack {
-                    fold("lyrics", icon: "quote.bubble", help: "Lyrics")
-                    Spacer()
-                    Button { store.previous() } label: { Image(systemName: "backward.fill").frame(width: 30, height: 30).contentShape(Rectangle()) }
-                        .help("Previous · ⌘←")
-                        .accessibilityLabel("Previous")
-                    // Play in the listener's style.
-                    BarPlay(size: 38, overCover: true)
-                    Button { store.next() } label: { Image(systemName: "forward.fill").frame(width: 30, height: 30).contentShape(Rectangle()) }
-                        .help("Next · ⌘→")
-                        .accessibilityLabel("Next")
-                    Spacer()
-                    fold("queue", icon: "list.bullet", help: "Playing next")
-                }
-                .font(.system(size: 14))
+                transport(p)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
@@ -1006,6 +978,88 @@ struct MiniPlayer: View {
         }
         .foregroundStyle(.white)
         .buttonStyle(.plain)
+    }
+
+    private var windowButtons: some View {
+        // Round glass buttons, as the big player's (each its own, no bar round them).
+        HStack(spacing: 8) {
+            Button { dismissWindow(id: "mini") } label: { miniRound("xmark") }
+                .help("Close the mini player")
+                .accessibilityLabel("Close the mini player")
+            Button { largeArt = view != "cover" || !largeArt; view = "cover" } label: {
+                miniRound(largeArt && view == "cover" ? "arrow.down.right.and.arrow.up.left" : "square.dashed.inset.filled")
+            }
+            .help(largeArt && view == "cover" ? "Compact player" : "Show large cover")
+            .accessibilityLabel(largeArt && view == "cover" ? "Compact player" : "Show large cover")
+            Spacer()
+            Button { onTop.toggle() } label: { miniRound(onTop ? "pin.fill" : "pin", turned: true) }
+                .help(onTop ? "Unpin: other windows can cover the mini player" : "Pin: keep the mini player above other windows")
+                .accessibilityLabel(onTop ? "Unpin the mini player" : "Pin the mini player")
+            menu
+                .frame(width: 28, height: 28)
+                .playerGlass(Circle(), interactive: true)
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .padding(.horizontal, 10)
+        .padding(.top, 10)
+    }
+
+    private func transport(_ p: MacPlayback?) -> some View {
+        VStack(spacing: 6) {
+            // The seek bar in the listener's style, with both times and the badge.
+            SeekBar(light: true, foot: true, format: songFormat ? store.playingFormat : nil,
+                    formatDetail: store.playingFormatDetail, level: p?.qualityLevel ?? "")
+            HStack {
+                fold("lyrics", icon: "quote.bubble", help: "Lyrics")
+                Spacer()
+                Button { store.previous() } label: { Image(systemName: "backward.fill").frame(width: 30, height: 30).contentShape(Rectangle()) }
+                    .help("Previous · ⌘←")
+                    .accessibilityLabel("Previous")
+                // Play in the listener's style.
+                BarPlay(size: 38, overCover: true)
+                Button { store.next() } label: { Image(systemName: "forward.fill").frame(width: 30, height: 30).contentShape(Rectangle()) }
+                    .help("Next · ⌘→")
+                    .accessibilityLabel("Next")
+                Spacer()
+                fold("queue", icon: "list.bullet", help: "Playing next")
+            }
+            .font(.system(size: 14))
+        }
+    }
+
+    private func compact(_ p: MacPlayback?) -> some View {
+        VStack(spacing: 10) {
+            windowButtons
+            HStack(spacing: 12) {
+                Button {
+                    largeArt = true
+                    view = "cover"
+                } label: {
+                    Cover(path: p?.artwork, seed: (p?.album ?? "") + (p?.artist ?? ""), side: 52, corner: 9)
+                }
+                .accessibilityLabel("Show large cover")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(p?.hasSong == true ? p?.title ?? "" : "Nothing playing")
+                        .font(.needle(.headline).bold()).lineLimit(1)
+                    if p?.hasSong == true {
+                        ArtistLinks(names: store.playingArtists, font: .needle(.callout), color: .white.opacity(0.75))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let song = store.current {
+                    Button { store.toggleFavorite([song]) } label: {
+                        Image(systemName: song.favorite ? "heart.fill" : "heart")
+                            .font(.system(size: 16, weight: .medium)).frame(width: 30, height: 30)
+                    }
+                    .accessibilityLabel(song.favorite ? "Remove from favorites" : "Add to favorites")
+                }
+            }
+            .padding(.horizontal, 14)
+            if view != "cover" { below }
+            transport(p).padding(.horizontal, 16).padding(.bottom, 10)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
     }
 
     /// A small round glass button's face (28), as the big player's round buttons.
@@ -1019,24 +1073,27 @@ struct MiniPlayer: View {
 
     /// A button that folds a view out beneath the cover, or folds it away.
     private func fold(_ name: String, icon: String, help: String) -> some View {
-        Button { view = view == name ? "cover" : name } label: {
+        let active = view == name || (name == "queue" && view == "history")
+        return Button { view = active ? "cover" : name } label: {
             Image(systemName: icon)
-                .foregroundStyle(view == name ? store.playerAccent : .white.opacity(0.85))
+                .foregroundStyle(active ? .black : .white.opacity(0.85))
                 .frame(width: 26, height: 26)
+                .background(active ? Color.white : .clear, in: Circle())
                 .contentShape(Rectangle())
         }
-        .help(view == name ? "Hide the \(help.lowercased())" : "Show the \(help.lowercased())")
-        .accessibilityLabel(view == name ? "Hide the \(help.lowercased())" : "Show the \(help.lowercased())")
+        .help(active ? "Hide the \(help.lowercased())" : "Show the \(help.lowercased())")
+        .accessibilityLabel(active ? "Hide the \(help.lowercased())" : "Show the \(help.lowercased())")
     }
 
     private var menu: some View {
         Menu {
-            Picker("Show beneath", selection: $view) {
-                Text("Nothing").tag("cover")
+            Picker("Show", selection: $view) {
+                Text("Player only").tag("cover")
                 Text("Lyrics").tag("lyrics")
                 Text("Playing Next").tag("queue")
                 Text("History").tag("history")
             }
+            Toggle("Large cover when folded", isOn: $largeArt)
             Toggle("Keep on Top", isOn: $onTop)
             Divider()
             Button("Open Needle") {
@@ -1051,16 +1108,29 @@ struct MiniPlayer: View {
         .fixedSize()
     }
 
+    private func queueTab(_ name: String, _ label: String) -> some View {
+        let selected = view == name
+        return Button { view = name } label: {
+            Text(label).font(.needle(.callout).weight(selected ? .semibold : .regular))
+                .foregroundStyle(.white.opacity(selected ? 1 : 0.7))
+                .padding(.vertical, 6)
+                .overlay(alignment: .bottom) {
+                    if selected { Capsule().fill(.white).frame(width: 16, height: 3) }
+                }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private var below: some View {
-        VStack(spacing: 0) {
-            Picker("", selection: $view) {
-                Text("Lyrics").tag("lyrics")
-                Text("Up Next").tag("queue")
-                Text("History").tag("history")
+        VStack(spacing: 6) {
+            if view != "lyrics" {
+                HStack(spacing: 18) {
+                    queueTab("queue", "Playing next")
+                    queueTab("history", "History")
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(10)
             Group {
                 switch view {
                 case "lyrics": LyricsView(kind: .mini, light: true).padding(.horizontal, 14)
@@ -1070,7 +1140,7 @@ struct MiniPlayer: View {
             }
             .frame(maxHeight: .infinity)
         }
-        .frame(width: side, height: 280)
+        .frame(height: 340)
     }
 }
 

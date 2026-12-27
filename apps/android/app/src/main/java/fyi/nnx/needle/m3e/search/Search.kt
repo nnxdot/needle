@@ -124,7 +124,7 @@ import kotlinx.coroutines.withContext
 /*
  * The Search tab (drawing pages-real "Search"): a big rounded field, the kinds as a chip row that
  * fades at its edge, covers first (the top result, albums, artists), then songs and lyric hits
- * with the words lit. Empty: Recent, Rules, Browse by genre or decade. Then each source's group.
+ * with the words lit. Empty: Recent, Browse by genre or decade. Then each source's group.
  */
 
 /** The last search and what it found: back on the page, it shows at once. */
@@ -181,7 +181,12 @@ fun SearchScreen() {
     val sourcesHave = sourcesShown.any { it.hasAny() } || sourcesOut.isNotEmpty() || answers.waiting.isNotEmpty()
     // Typing a smart rule (rating >= 4): what can come next, with the library's own names.
     val hints by produceState(emptyList<fyi.nnx.needle.core.Suggestion>(), query) {
-        value = if (query.isBlank()) emptyList() else withContext(Dispatchers.IO) { runCatching { core.suggest(query, query.length.toUInt()) }.getOrDefault(emptyList()) }
+        value = emptyList()
+        if (query.isNotBlank()) {
+            value = withContext(Dispatchers.IO) {
+                runCatching { core.suggest(query, query.length.toUInt()).take(4) }.getOrDefault(emptyList())
+            }
+        }
     }
     val shown = answer.takeIf { query.isNotBlank() }
     val found = shown?.found
@@ -239,7 +244,6 @@ fun SearchScreen() {
             ) {
                 if (query.isBlank()) {
                     recentPart(recent) { query = it }
-                    rulesPart(rules.orEmpty()) { query = it }
                     browsePart(genres.orEmpty(), decades.orEmpty(), browseBy, decadesLoad.loading) { query = it }
                 } else {
                     shown?.let { a -> results(a, kind, { kind = it }, rules.orEmpty(), { query = it }, recent, rule, playing, serverHas = server != null || sourcesHave) }
@@ -284,7 +288,7 @@ private fun playFound(songs: List<Song>, i: Int) {
     playSongs(songs.map { it.id }, i)
 }
 
-// ---------- Before typing: Recent, Rules, Browse
+// ---------- Before typing: Recent and Browse
 
 /** Recent: words searched for and results opened from Search, newest first, each with a ×. */
 private fun LazyListScope.recentPart(recent: List<RecentSearch>, onWords: (String) -> Unit) {
@@ -404,8 +408,7 @@ private fun LazyListScope.browsePart(
 
 /**
  * All: the top result, Albums and Artists (covers first), Songs (5), In the lyrics (3); a part
- * with nothing is left out. Each other kind shows all of its kind. Nothing: a note, then Rules
- * and Recent; a rule with an error: its error, then Rules.
+ * with nothing is left out. Each other kind shows all of its kind. An empty result shows Recent. Rule examples appear only after a syntax error.
  */
 private fun LazyListScope.results(
     answer: SearchAnswer,
@@ -427,7 +430,6 @@ private fun LazyListScope.results(
     if (found.nothing()) {
         if (serverHas) return
         item(key = "nothing") { NothingFor(answer.query) }
-        rulesPart(rules, onRule)
         recentPart(recent, onRule)
         return
     }

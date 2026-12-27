@@ -131,7 +131,7 @@ struct FloatingPlayer: View {
         .frame(maxWidth: 820)
         // One layer of glass, in the playing cover's colour as Home's card (the accent until it
         // is known); the signs on it are plain.
-        .glassEffect(.regular.tint((store.coverColor ?? colors.accent).opacity(0.22)).interactive(), in: .capsule)
+        .modifier(MiniTint(floating: true))
         .task(id: "\(store.playingID ?? "")|\(store.lyricsVersion)|\(store.app.miniPlayerLyrics)") { await loadLines() }
     }
 

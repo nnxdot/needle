@@ -3,6 +3,29 @@ import MediaPlayer
 import SwiftUI
 import Translation
 
+/// Both mini players use the same album tint. The tab accessory already
+/// supplies a glass layer, so it only needs the colour inside the capsule.
+struct MiniTint: ViewModifier {
+    @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let floating: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        let accent = store.coverColor ?? store.colors.accent
+        let tinted = store.app.miniPlayerColored && !reduceTransparency && store.playback?.current != nil
+        if floating {
+            content.glassEffect(.regular.tint(tinted ? accent.opacity(0.22) : nil).interactive(), in: .capsule)
+        } else {
+            content.background {
+                if tinted {
+                    Capsule().fill(LinearGradient(colors: [accent.opacity(0.24), accent.opacity(0.10)],
+                                                  startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
+            }
+        }
+    }
+}
+
 /// The song playing, on the tab bar: tap it for the full player. When the tab bar is small
 /// (scrolled down), only the song's name and play or pause are left. With Lyrics in the mini
 /// player on, the line being sung shows under the song's name in place of its artist.
@@ -83,6 +106,7 @@ struct MiniPlayer: View {
         .buttonStyle(.plain)
         .padding(.leading, fit.leading)
         .padding(.trailing, 2)
+        .modifier(MiniTint(floating: false))
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if $0 > Self.cover { height = $0 } }
         .task(id: "\(store.playingID ?? "")|\(store.lyricsVersion)|\(store.app.miniPlayerLyrics)") { await loadLines() }
     }
@@ -129,7 +153,7 @@ struct MiniLyricLine: View {
         let text = index >= 0 ? lines[index].text.trimmingCharacters(in: .whitespaces) : ""
         ZStack(alignment: .leading) {
             Text(text.isEmpty ? "♪" : text)
-                .font(.needle(.caption).weight(.medium))
+                .font(.needle(.footnote).weight(.semibold))
                 .foregroundStyle(text.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
                 .lineLimit(1)
                 .id(index)

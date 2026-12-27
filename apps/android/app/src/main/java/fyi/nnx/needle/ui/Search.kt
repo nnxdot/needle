@@ -410,7 +410,7 @@ internal fun SearchKinds(found: SearchFound?, kind: SearchKind, onKind: (SearchK
 /**
  * The results under the pinned field and kinds. All: the top result, Songs (5), Albums,
  * Artists, In the lyrics (3); a part with nothing is left out. Each other kind shows all of
- * its kind. Nothing found: a note, then Rules and Recent; a rule with an error: its error, then
+ * its kind. Nothing found: a note, then Recent; a rule with an error: its error, then
  * Rules.
  */
 internal fun LazyGridScope.searchResults(
@@ -439,7 +439,6 @@ internal fun LazyGridScope.searchResults(
     if (found.nothing()) {
         if (serverHas) return
         whole("nothing") { NothingFor(answer.query) }
-        rulesSection(rules, onRule)
         recentSection(recent, onRule, open)
         return
     }

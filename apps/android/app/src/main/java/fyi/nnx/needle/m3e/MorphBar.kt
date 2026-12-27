@@ -224,6 +224,10 @@ private fun NowPlayingPill(folded: Boolean, onOpenPlayer: () -> Unit, modifier: 
         val waveform = if (song != null && style == SeekStyle.Shape) rememberShape(song, style = style) else null
         val radius = PlayerStyle.cover.badgeRadius()
         val frame = RoundedCornerShape(lerp(radius, BarHeight / 2, p.coerceIn(0f, 1f)))
+        val scheme = MaterialTheme.colorScheme
+        val base = scheme.surfaceContainerHighest
+        val tinted = settings.miniPlayerColored && !LocalArtwork.current.custom && cover != null
+        val fill = if (tinted) mixColor(base, scheme.primary, 0.13f) else base
         val skipAt = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }
         Box(
             Modifier
@@ -232,7 +236,10 @@ private fun NowPlayingPill(folded: Boolean, onOpenPlayer: () -> Unit, modifier: 
                 .pressSquash(interaction, 0.03f)
                 .shadow(3.dp * p.coerceIn(0f, 1f), frame, clip = false)
                 .clip(frame)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = p.coerceIn(0f, 1f)))
+                .background(
+                    androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(fill, base)),
+                    alpha = p.coerceIn(0f, 1f),
+                )
                 .pointerInput(settings.swipeCover, skipAt) {
                     if (!settings.swipeCover) return@pointerInput
                     detectHorizontalDragGestures(
@@ -307,8 +314,9 @@ private fun NowPlayingPill(folded: Boolean, onOpenPlayer: () -> Unit, modifier: 
                                 song?.onComputer() == true -> "On your computer · " + song.artist
                                 else -> song?.artist.orEmpty()
                             },
-                            style = MaterialTheme.typography.bodySmall.tabular.copy(lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = (if (playing && lyric != null) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodySmall.tabular)
+                                .copy(lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified),
+                            color = if (playing && lyric != null) scheme.onSurface else scheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

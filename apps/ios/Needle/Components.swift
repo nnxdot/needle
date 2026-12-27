@@ -710,6 +710,7 @@ struct SongList: View {
                 PlayButtons(songs: songs).listRowSeparator(.hidden).listRowBackground(Color.clear).selectionDisabled()
                 ForEach(Array(songs.enumerated()), id: \.element.id) { i, song in
                     SongRow(song: song) { store.play(songs, from: i) }.tag(song.id)
+                        .listRowBackground(Color.clear)
                 }
             } else if songs != nil {
                 ContentUnavailableView("No songs", systemImage: "music.note", description: Text("Add music in Sources."))
@@ -718,6 +719,11 @@ struct SongList: View {
         }
         .listStyle(.plain)
         .readableWidth(1180)
+        .background(alignment: .top) {
+            if let cover = songs?.prefix(32).lazy.compactMap(\.cover).first {
+                HeaderGlow(path: cover, seed: title, look: .plain(store.colors), height: 400).opacity(0.7)
+            }
+        }
         .navigationTitle(title)
         .themed()
         .environment(\.editMode, .constant(selecting ? .active : .inactive))

@@ -135,10 +135,24 @@ private fun playingId(): String? = playingSongId()
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun DetailFrame(art: String?, title: String, scrolled: () -> Float, menu: (() -> Unit)?, content: @Composable () -> Unit) {
+fun DetailFrame(art: String?, title: String, scrolled: () -> Float, menu: (() -> Unit)?, showBackdrop: Boolean = true, content: @Composable () -> Unit) {
     val app by NeedleApp.instance.app.collectAsState()
     CoverTheme(if (app.coverColors) art else null) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            // Draw once behind the whole pane. The header moves independently,
+            // so neither the first row nor its right edge can clip the fade.
+            if (showBackdrop && app.coverColors && art != null) {
+                val height = if (isWide()) 500.dp else 640.dp
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                // Finish as the title folds. Drop the moving layer once it is invisible.
+                val span = with(density) { (if (isWide()) 210.dp else 350.dp).toPx() }
+                val visible by remember(scrolled, span) { derivedStateOf { scrolled() < span } }
+                if (visible) {
+                    CoverBackdrop(art, Modifier.fillMaxWidth().height(height).graphicsLayer {
+                        alpha = 1f - (scrolled() / span).coerceIn(0f, 1f)
+                    }, dim = 0.46f)
+                }
+            }
             content()
             DetailTopBar(title, scrolled, menu)
         }
@@ -248,7 +262,6 @@ fun DetailHeader(
         return
     }
     Box(Modifier.fillMaxWidth()) {
-        CoverBackdrop(art, Modifier.matchParentSize())
         Column(
             Modifier.fillMaxWidth().statusBarsPadding().padding(top = 56.dp, start = Edge, end = Edge, bottom = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -284,7 +297,7 @@ fun DetailHeader(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 onTextLayout = { if (it.lineCount > lines) lines = it.lineCount },
-                modifier = Modifier.padding(top = 24.dp).semantics { heading() },
+                modifier = Modifier.padding(top = 24.dp, bottom = 3.dp).semantics { heading() },
             )
             if (sub != null) {
                 Text(
@@ -346,7 +359,6 @@ private fun WideDetailHeader(
 ) {
     val cover = (LocalPageWidth.current * 0.28f).coerceIn(200.dp, 320.dp)
     Box(Modifier.fillMaxWidth()) {
-        CoverBackdrop(art, Modifier.matchParentSize())
         Row(
             Modifier.fillMaxWidth().statusBarsPadding().padding(top = 64.dp, start = Edge + 8.dp, end = Edge, bottom = 8.dp),
             verticalAlignment = Alignment.Bottom,
@@ -372,7 +384,7 @@ private fun WideDetailHeader(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     onTextLayout = { if (it.lineCount > lines) lines = it.lineCount },
-                    modifier = Modifier.semantics { heading() },
+                    modifier = Modifier.padding(bottom = 3.dp).semantics { heading() },
                 )
                 if (sub != null) {
                     Text(
@@ -967,7 +979,7 @@ internal fun ArtistLayout(
 ) {
     val state = rememberLazyGridState()
     val shown = name.ifBlank { "Unknown artist" }
-    DetailFrame(art, shown, { state.headerScroll() }, menu) {
+    DetailFrame(art, shown, { state.headerScroll() }, menu, showBackdrop = false) {
         // Two covers across on a phone, more on a tablet; the rows and the photo run to the edges.
         KeepTop(state) {
         LazyVerticalGrid(
@@ -1088,7 +1100,7 @@ private fun ArtistHero(art: String?, logo: String?, name: String, albums: Int?, 
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     onTextLayout = { if (it.lineCount > lines) lines = it.lineCount },
-                    modifier = Modifier.semantics { heading() },
+                    modifier = Modifier.padding(bottom = 3.dp).semantics { heading() },
                 )
             }
             MetaLine(listOfNotNull("Artist", albums?.let { count(it, "album") }, songs.takeIf { it > 0 }?.let { count(it, "top song") }), source = source)
@@ -1703,7 +1715,12 @@ fun SearchScreen(open: (Route) -> Unit) {
     val reduce = reduceMotion()
     // Off the main thread, as each letter is typed.
     val hints by produceState(emptyList<fyi.nnx.needle.core.Suggestion>(), query) {
-        value = if (query.isBlank()) emptyList() else withContext(Dispatchers.IO) { runCatching { core.suggest(query, query.length.toUInt()) }.getOrDefault(emptyList()) }
+        value = emptyList()
+        if (query.isNotBlank()) {
+            value = withContext(Dispatchers.IO) {
+                runCatching { core.suggest(query, query.length.toUInt()).take(4) }.getOrDefault(emptyList())
+            }
+        }
     }
     val shown = answer.takeIf { query.isNotBlank() }
     val found = shown?.found
@@ -1769,9 +1786,6 @@ fun SearchScreen(open: (Route) -> Unit) {
             ) {
                 if (query.isBlank()) {
                     recentSection(recent, { query = it }, open)
-                    // The rules come before the genres: one short line, so a library with many
-                    // genres never puts them a long scroll away.
-                    rulesSection(rules.orEmpty()) { query = it }
                     // Browse by genre: the genres with the most songs, in whole lines (three on a
                     // phone, two on a wide page); the rest are on the Genres page. By decade:
                     // the newest first, 8 at most, in whole lines. A library with only one of

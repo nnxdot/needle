@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,7 +84,11 @@ fun TitledSongs(title: String, songs: List<Song>?, open: (Route) -> Unit, empty:
     val playing = playingSongId()
     val list = songs.orEmpty()
     val wide = hasSideBar()
-    androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
+    val app by fyi.nnx.needle.NeedleApp.instance.app.collectAsState()
+    val cover = if (app.coverColors) list.asSequence().take(32).firstNotNullOfOrNull { it.shownCover } else null
+    val tint = if (cover != null) glassCover(cover) else null
+    val backdrop = if (tint == null) Modifier else Modifier.collectionGlow(tint, 0.26f * tint.alpha, insetTop = !wide)
+    androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().then(backdrop)) {
         // Beside the side bar: the title and the buttons in one row, as on the Songs page.
         if (wide) ListHeader(title, list.takeIf { it.isNotEmpty() }?.let { songsAndLength(it) }, list)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp + LocalBottomInset.current)) {

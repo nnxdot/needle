@@ -1,4 +1,4 @@
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 mod am_demo;
 mod am_token;
 mod ambient;

@@ -91,8 +91,7 @@ struct PlaylistView: View {
             ForEach(Array(Store.rowIDs(songs).enumerated()), id: \.element.id) { i, row in
                 SongRow(song: row.song) { play(songs, from: i) }
                     .tag(row.song.id)
-                    // Beside the picture, the rows lie on the page and its glow.
-                    .listRowBackground(beside ? Color.clear : nil)
+                    .listRowBackground(Color.clear)
             }
             .onDelete(perform: noRemove ? nil : { rows in
                 guard let detail else { return }
@@ -140,7 +139,8 @@ struct PlaylistView: View {
         .listStyle(.plain)
         .readableWidth(1180)
         .background(alignment: .top) {
-            if beside, let shown = current ?? Optional(playlist) {
+            let shown = current ?? playlist
+            if beside || shown.picture != nil || shown.artwork != nil {
                 HeaderGlow(path: shown.picture ?? shown.artwork, seed: shown.name, look: .plain(store.colors))
             }
         }
@@ -238,7 +238,7 @@ struct PlaylistView: View {
                 .clipShape(.soft(Corner.cover))
                 .shadow(color: .black.opacity(0.4), radius: 20, y: 12)
                 .padding(.bottom, 10)
-            Text(name).font(.needle(.title2).bold()).multilineTextAlignment(.center)
+            Text(name).font(.needle(.title2).bold()).multilineTextAlignment(.center).padding(.bottom, 3)
             about(songs, center: true)
             if !songs.isEmpty { PlayButtons(songs: songs, catalogue: sourceSongs, rows: sourceRows).padding(.top, 8) }
         }
@@ -253,7 +253,7 @@ struct PlaylistView: View {
                 .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
             VStack(alignment: .leading, spacing: 5) {
                 Text(detail?.rule != nil ? "Smart playlist" : "Playlist").font(.needle(.subheadline).weight(.semibold)).foregroundStyle(.secondary)
-                Text(name).font(.needleTitle(size: 38, relativeTo: .largeTitle)).lineLimit(2).minimumScaleFactor(0.7)
+                Text(name).font(.needleTitle(size: 38, relativeTo: .largeTitle)).lineLimit(2).minimumScaleFactor(0.7).padding(.bottom, 3)
                 about(songs, center: false)
                 if !songs.isEmpty { PlayButtons(songs: songs, catalogue: sourceSongs, rows: sourceRows).padding(.top, 10) }
             }

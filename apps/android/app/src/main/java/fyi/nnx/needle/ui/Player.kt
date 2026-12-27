@@ -216,7 +216,10 @@ fun MiniPlayer(onOpen: () -> Unit, docked: Boolean = false) {
     val song = remember(current) { current } ?: last ?: return
     androidx.compose.runtime.SideEffect { if (current != null) last = current }
     val app by NeedleApp.instance.app.collectAsState()
-    CoverTheme(if (app.miniPlayerColored) song.shownCover else null) { MiniPlayerBody(playing, song, onOpen, app.miniPlayerColored, app.miniPlayerLyrics, docked) }
+    val art = song.shownCover.takeIf { app.miniPlayerColored }
+    CoverTheme(art, dark = art != null) {
+        MiniPlayerBody(playing, song, onOpen, art != null, app.miniPlayerLyrics, docked)
+    }
 }
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
@@ -227,15 +230,17 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
     // goes on that way, and the new song comes in from the other side.
     val swipe = rememberSkipSwipe(haptics)
     LaunchedEffect(song.id) { swipe.arrived() }
-    // In the dock (DESIGN.md) it sits on the dock's glass, which gives it its fill and shadow;
-    // its Play/Pause and progress keep the cover's colours.
+    // The same dark album tint and white transport work over the dock's
+    // glass and in a standalone bar. The neutral style follows the theme.
+    val scheme = MaterialTheme.colorScheme
+    val fill = if (colored) androidx.compose.ui.graphics.lerp(scheme.primaryContainer, Color.Black, 0.38f) else scheme.surfaceContainerHigh
     Surface(
         color = when {
+            colored && docked -> fill.copy(alpha = 0.90f)
             docked -> Color.Transparent
-            colored -> MaterialTheme.colorScheme.primaryContainer
-            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+            else -> fill
         },
-        contentColor = if (colored && !docked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        contentColor = if (colored) Color.White else scheme.onSurface,
         // In the dock, its corners follow the dock's (26 dp, 4 dp inside it).
         shape = RoundedCornerShape(if (docked) 22.dp else 20.dp),
         shadowElevation = if (docked) 0.dp else 8.dp,
@@ -270,7 +275,7 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                 // less 8 (in the dock 22 - 8 = 14 dp, the dock's 26 less 12; alone 20 - 8 = 12 dp).
                 Cover(song.shownCover, Modifier.size(44.dp).sharedCover("now-${song.id}"), RoundedCornerShape(if (docked) 14.dp else 12.dp), seed = song.album + song.artist)
                 Column(Modifier.weight(1f)) {
-                    Text(song.shownTitle.ifEmpty { song.title }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.shownTitle.ifEmpty { song.title }, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         // A music video says so; its cover is its song's (DESIGN part 13).
                         if (song.signsVideo()) VideoSign(androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.75f))
@@ -293,14 +298,14 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                     Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(30.dp))
                 }
             }
-            // A round amber Play/Pause, as on the Mac.
+            // Keep the full touch target in either style.
             val playPress = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
             androidx.compose.material3.FilledIconButton(
                 onClick = { haptics(false); Controls.toggle() },
                 shape = CircleShape,
                 colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    containerColor = if (colored) Color.White else scheme.primary,
+                    contentColor = if (colored) fill else scheme.onPrimary,
                 ),
                 interactionSource = playPress,
                 modifier = Modifier.pressScale(playPress, ButtonPress).playPauseSemantics(playing) { haptics(false); Controls.toggle() },
@@ -324,7 +329,7 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                 }
             }
         }
-        Box {
+        Box(if (colored) Modifier.background(Brush.linearGradient(listOf(scheme.primary.copy(alpha = 0.12f), Color.Transparent))) else Modifier) {
             Column {
                 Row(
                     Modifier.padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = if (under) 0.dp else 8.dp),
@@ -380,7 +385,7 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
             // Progress along the foot, in the seek bar's style (Settings › Appearance › Seek bar),
             // low: a wave while it plays and flat while it rests, a line, a thick line, or the
             // song's shape. The same on the dock's glass and on Material's solid foot.
-            MiniProgress(song, playing, Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp).height(6.dp))
+            MiniProgress(song, playing, colored, Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp).height(6.dp))
         }
     }
 }
@@ -392,9 +397,9 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
  * dark or light foot, glass or solid.
  */
 @Composable
-private fun MiniProgress(song: Song, playing: Boolean, modifier: Modifier) {
+private fun MiniProgress(song: Song, playing: Boolean, colored: Boolean, modifier: Modifier) {
     val style = seekStyle()
-    val line = MaterialTheme.colorScheme.primary
+    val line = if (colored) Color.White else MaterialTheme.colorScheme.primary
     // The shape's thin bars want a little more of the faint colour than a whole line does.
     val track = androidx.compose.material3.LocalContentColor.current.copy(alpha = if (style == SeekStyle.Shape) 0.24f else 0.15f)
     val shape = rememberShape(song)
@@ -447,7 +452,7 @@ private fun MiniLyrics(lines: List<fyi.nnx.needle.core.LyricLine>, position: Dou
     ) { text ->
         Text(
             text,
-            style = if (big) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+            style = if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Bold,
             textAlign = if (start) androidx.compose.ui.text.style.TextAlign.Start else androidx.compose.ui.text.style.TextAlign.Center,
             maxLines = 1,

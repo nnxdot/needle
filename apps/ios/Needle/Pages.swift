@@ -860,7 +860,11 @@ struct AlbumView: View {
         .ignoresSafeArea(edges: beside ? [] : .top)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .readableWidth(1180)
-        .background(alignment: .top) { if beside { HeaderGlow(path: album.artwork, seed: album.title + album.artist, look: look) } }
+        .background(alignment: .top) {
+            if beside || album.artwork != nil {
+                HeaderGlow(path: album.artwork, seed: album.title + album.artist, look: look)
+            }
+        }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { pageHeight = $0.height; pageWidth = $0.width }
         .onScrollGeometryChange(for: Bool.self) { [beside] in $0.contentOffset.y > (beside ? 240 : min($0.containerSize.width, headerSide) * 0.8) } action: { _, past in
             withFade(.easeOut(duration: 0.2)) { pastHeader = past }
@@ -988,10 +992,23 @@ struct AlbumView: View {
                     MovingCoverLayer(song: songs?.first, on: store.app.animatedCovers && !systemReduceMotion && !store.app.reduceMotion)
                         .clipped()
                 }
-                .overlay(alignment: .bottom) { Fade(color: look.page).frame(height: min(230, headerSide * 0.5)) }
+                // Let the page glow show through the artwork. Painting the page
+                // colour here would leave a seam where the scrolling image ends.
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black.opacity(0.45), location: 0.45),
+                            .init(color: .black.opacity(0.1), location: 0.78),
+                            .init(color: .clear, location: 1),
+                        ], startPoint: .top, endPoint: .bottom)
+                        .frame(height: min(230, headerSide * 0.5))
+                    }
+                }
                 .modifier(Stretchy())
             VStack(spacing: 5) {
-                Text(album.shownTitle).font(.needle(.title).bold()).multilineTextAlignment(.center)
+                Text(album.shownTitle).font(.needle(.title).bold()).multilineTextAlignment(.center).padding(.bottom, 3)
                 // A button, not a link: a link in a list row is laid out as a row, at the left
                 // with an arrow.
                 Button { openArtist() } label: {
@@ -1026,7 +1043,7 @@ struct AlbumView: View {
                 .shadow(color: .black.opacity(look.dark ? 0.45 : 0.25), radius: 26, y: 14)
             VStack(alignment: .leading, spacing: 5) {
                 Text("Album").font(.needle(.subheadline).weight(.semibold)).foregroundStyle(look.muted)
-                Text(album.shownTitle).font(.needleTitle(size: 38, relativeTo: .largeTitle)).lineLimit(2).minimumScaleFactor(0.7)
+                Text(album.shownTitle).font(.needleTitle(size: 38, relativeTo: .largeTitle)).lineLimit(2).minimumScaleFactor(0.7).padding(.bottom, 3)
                 Button { openArtist() } label: {
                     Text(album.shownArtist).font(.needle(.title3).weight(.medium)).foregroundStyle(look.ink.opacity(0.82)).lineLimit(1)
                 }
@@ -1126,22 +1143,30 @@ struct HeaderGlow: View {
     let path: String?
     let seed: String
     let look: PageColors
+    var height: CGFloat = 520
+    @Environment(Store.self) private var store
     /// Reduce Transparency: no glow; the page's own plain colour.
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        if !reduceTransparency { glow }
+        if !reduceTransparency && store.app.coverColors { glow }
     }
 
     private var glow: some View {
         Artwork(path: path, seed: seed, size: 200)
             .aspectRatio(contentMode: .fill)
-            .frame(height: 460)
+            .frame(height: height)
             .frame(maxWidth: .infinity)
             .clipped()
             .blur(radius: 60, opaque: true)
-            .opacity(look.dark ? 0.45 : 0.35)
-            .mask(LinearGradient(colors: [.black, .black.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom))
+            .opacity(look.dark ? 0.40 : 0.28)
+            .mask(LinearGradient(stops: [
+                .init(color: .black, location: 0),
+                .init(color: .black.opacity(0.8), location: 0.28),
+                .init(color: .black.opacity(0.22), location: 0.7),
+                .init(color: .black.opacity(0.04), location: 0.9),
+                .init(color: .clear, location: 1),
+            ], startPoint: .top, endPoint: .bottom))
             .ignoresSafeArea()
             .allowsHitTesting(false)
             .accessibilityHidden(true)

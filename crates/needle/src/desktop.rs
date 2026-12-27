@@ -16,6 +16,8 @@ fn main() {
         let stable = needle_core::database::Library::default_directory();
         if cfg!(all(feature = "glass-preview", windows)) {
             stable.with_file_name("GlassPreview")
+        } else if cfg!(all(feature = "glass-preview", target_os = "linux")) {
+            stable.with_file_name("needle-glass-preview")
         } else {
             stable
         }
