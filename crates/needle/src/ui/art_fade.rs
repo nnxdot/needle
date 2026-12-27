@@ -48,51 +48,50 @@ impl Asset for Artwork {
     type Source = Source;
     type Output = Option<Texture>;
 
-    fn load(
-        (path, finish): Source,
-        _: &mut App,
-    ) -> impl Future<Output = Self::Output> + Send + 'static {
-        async move {
-            let img = image::ImageReader::open(path)
-                .ok()?
-                .with_guessed_format()
-                .ok()?
-                .decode()
-                .ok()?;
-            if let Finish::Surround(style, dark) = finish {
-                let texture = super::cover_light::render(&img, style, dark)?;
-                return Some(Arc::new(RenderImage::new(vec![image::Frame::new(texture)])));
-            }
-            let side = img.width().min(img.height());
-            if side == 0 {
-                return None;
-            }
-            // Match ObjectFit::Cover for wide artwork. Bound the original-file fallback
-            // while the thumbnail service prepares its regular sized copy.
-            let mut pixels = if img.width() == img.height() && side <= 1536 {
-                img.into_rgba8()
-            } else {
-                let square = img.crop_imm(
-                    (img.width() - side) / 2,
-                    (img.height() - side) / 2,
-                    side,
-                    side,
-                );
-                if side > 1536 {
-                    square.thumbnail(1536, 1536).into_rgba8()
-                } else {
-                    square.into_rgba8()
-                }
-            };
-            let edge = pixels.width().saturating_sub(1).max(1) as f32;
-            for (x, y, pixel) in pixels.enumerate_pixels_mut() {
-                let alpha = finish.alpha(x as f32 / edge, y as f32 / edge);
-                pixel[3] = (pixel[3] as f32 * alpha).round() as u8;
-                pixel.0.swap(0, 2); // GPUI expects BGRA.
-            }
-            Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
-        }
+    fn load(source: Source, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        load_texture(source)
     }
+}
+
+async fn load_texture((path, finish): Source) -> Option<Texture> {
+    let img = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    if let Finish::Surround(style, dark) = finish {
+        let texture = super::cover_light::render(&img, style, dark)?;
+        return Some(Arc::new(RenderImage::new(vec![image::Frame::new(texture)])));
+    }
+    let side = img.width().min(img.height());
+    if side == 0 {
+        return None;
+    }
+    // Match ObjectFit::Cover for wide artwork. Bound the original-file fallback
+    // while the thumbnail service prepares its regular sized copy.
+    let mut pixels = if img.width() == img.height() && side <= 1536 {
+        img.into_rgba8()
+    } else {
+        let square = img.crop_imm(
+            (img.width() - side) / 2,
+            (img.height() - side) / 2,
+            side,
+            side,
+        );
+        if side > 1536 {
+            square.thumbnail(1536, 1536).into_rgba8()
+        } else {
+            square.into_rgba8()
+        }
+    };
+    let edge = pixels.width().saturating_sub(1).max(1) as f32;
+    for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+        let alpha = finish.alpha(x as f32 / edge, y as f32 / edge);
+        pixel[3] = (pixel[3] as f32 * alpha).round() as u8;
+        pixel.0.swap(0, 2); // GPUI expects BGRA.
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
 }
 
 #[derive(Default)]

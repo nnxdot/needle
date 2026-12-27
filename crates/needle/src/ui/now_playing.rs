@@ -16,8 +16,7 @@ fn top_cover(
     path: &str,
     moving: bool,
     veil: Hsla,
-    w: f32,
-    h: f32,
+    (w, h): (f32, f32),
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -377,8 +376,7 @@ impl AppView {
                     &path,
                     moving.is_some(),
                     p.canvas,
-                    area_w,
-                    imm_h,
+                    (area_w, imm_h),
                     window,
                     cx,
                 )

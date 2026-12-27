@@ -27,7 +27,7 @@ impl AppView {
             return;
         }
         let state = self.search.read(cx);
-        self.suggestions = completions(&self.library, &state.value().to_string(), state.cursor());
+        self.suggestions = completions(&self.library, state.value().as_ref(), state.cursor());
     }
 
     pub(super) fn accept_suggestion(

@@ -258,7 +258,7 @@ mod tests {
         for style in [Style::Silk, Style::Prism] {
             let field = render(&image, style, true).unwrap();
             assert_eq!(field.dimensions(), (WIDTH, HEIGHT));
-            assert!(field.rows().last().unwrap().all(|pixel| pixel[3] == 0));
+            assert!(field.rows().next_back().unwrap().all(|pixel| pixel[3] == 0));
             assert!(field.get_pixel(WIDTH / 8, HEIGHT / 3)[3] > 0);
         }
     }

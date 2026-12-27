@@ -312,7 +312,7 @@ impl AppView {
                 Removal::Model => std::fs::remove_file(stems::model_path(&library))
                     .map(|_| "Model removed. Needle will download it next time you split a song."),
             };
-            let _=sender.send(Event::StemRemoval(result.unwrap_or_else(|_|"Couldn’t delete all the selected files. Check folder permissions and try again.")));
+            let _=sender.send(Event::StemRemoval(result.unwrap_or("Couldn’t delete all the selected files. Check folder permissions and try again.")));
         });
     }
 
