@@ -49,6 +49,15 @@
             ],
             "versions": [
                 {
+                    "version": "2.3.0",
+                    "buildVersion": "1",
+                    "date": "2026-12-26",
+                    "localizedDescription": "Album colors now fade into the track list, and the mini player follows the playing cover. Playlist titles have more room on iPhone and iPad. Search stays clear until you type, then offers up to four suggestions. This update also improves how Needle handles account details.",
+                    "downloadURL": "https://needle.nnx.fyi/download/Needle-2.3.0-ios.ipa",
+                    "size": 22541530,
+                    "minOSVersion": "26.0"
+                },
+                {
                     "version": "2.2.1",
                     "buildVersion": "1",
                     "date": "2026-12-25",
