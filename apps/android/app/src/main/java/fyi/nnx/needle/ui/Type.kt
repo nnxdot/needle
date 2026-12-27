@@ -10,7 +10,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import fyi.nnx.needle.R
 
@@ -132,60 +132,62 @@ fun titleFamily(squeeze: Float = 0f): FontFamily = titleFamilyFor(LocalTitleFont
 
 private val Base = Typography()
 
-private fun TextStyle.scaled(k: Float) = copy(fontSize = fontSize.times(k), lineHeight = lineHeight.times(k))
+// Apply the slider to sp once, including sizes set directly by the player. Leave dp
+// and Android's own text preference intact when switching between Glass and Material.
+internal fun Density.withTextScale(scale: Float): Density {
+    val multiplier = scale.takeIf { it in 0.5f..2f } ?: 1f
+    return if (multiplier == 1f) this else Density(density, fontScale * multiplier)
+}
 
-private fun TextStyle.text(k: Float, family: FontFamily) = copy(fontFamily = family).scaled(k)
-
-private fun TextStyle.title(font: String, weight: Int, tight: Double, k: Float) = copy(
+private fun TextStyle.title(font: String, weight: Int, tight: Double) = copy(
     fontFamily = titleFamilyFor(font),
     // Fraunces is at its best a step lighter.
     fontWeight = FontWeight(if (font == "fraunces") minOf(weight, 700) else weight),
     // In sp, as Material's own styles are: a text field blends one style into another, and
     // it cannot blend em into sp.
     letterSpacing = (if (titleFontId(font) == "poster") tight * fontSize.value else 0.0).sp,
-).scaled(k)
+)
 
 /**
  * Needle's type: Material's sizes, in Roboto Flex; the large sizes in the chosen title font
  * (narrow and heavy by default); everything scaled by the chosen text size.
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
-fun needleType(font: String = "poster", scale: Float = 1f, textFont: String = "system"): Typography {
-    val k = scale.coerceIn(0.8f, 1.4f)
+fun needleType(font: String = "poster", textFont: String = "system"): Typography {
     val t = textFamilyFor(textFont)
     return Typography(
-        displayLarge = Base.displayLarge.title(font, 900, -0.03, k),
-        displayMedium = Base.displayMedium.title(font, 900, -0.03, k),
-        displaySmall = Base.displaySmall.title(font, 900, -0.02, k),
-        headlineLarge = Base.headlineLarge.title(font, 900, -0.02, k),
-        headlineMedium = Base.headlineMedium.title(font, 800, -0.015, k),
-        headlineSmall = Base.headlineSmall.title(font, 800, -0.01, k),
-        titleLarge = Base.titleLarge.text(k, t).copy(fontWeight = FontWeight.Bold),
-        titleMedium = Base.titleMedium.text(k, t).copy(fontWeight = FontWeight.SemiBold),
-        titleSmall = Base.titleSmall.text(k, t).copy(fontWeight = FontWeight.SemiBold),
-        bodyLarge = Base.bodyLarge.text(k, t),
-        bodyMedium = Base.bodyMedium.text(k, t),
-        bodySmall = Base.bodySmall.text(k, t),
-        labelLarge = Base.labelLarge.text(k, t).copy(fontWeight = FontWeight.SemiBold),
-        labelMedium = Base.labelMedium.text(k, t).copy(fontWeight = FontWeight.SemiBold),
-        labelSmall = Base.labelSmall.text(k, t).copy(fontWeight = FontWeight.SemiBold),
+        displayLarge = Base.displayLarge.title(font, 900, -0.03),
+        displayMedium = Base.displayMedium.title(font, 900, -0.03),
+        displaySmall = Base.displaySmall.title(font, 900, -0.02),
+        headlineLarge = Base.headlineLarge.title(font, 900, -0.02),
+        headlineMedium = Base.headlineMedium.title(font, 800, -0.015),
+        headlineSmall = Base.headlineSmall.title(font, 800, -0.01),
+        titleLarge = Base.titleLarge.copy(fontFamily = t, fontWeight = FontWeight.Bold),
+        titleMedium = Base.titleMedium.copy(fontFamily = t, fontWeight = FontWeight.SemiBold),
+        titleSmall = Base.titleSmall.copy(fontFamily = t, fontWeight = FontWeight.SemiBold),
+        bodyLarge = Base.bodyLarge.copy(fontFamily = t),
+        bodyMedium = Base.bodyMedium.copy(fontFamily = t),
+        bodySmall = Base.bodySmall.copy(fontFamily = t),
+        labelLarge = Base.labelLarge.copy(fontFamily = t, fontWeight = FontWeight.SemiBold),
+        labelMedium = Base.labelMedium.copy(fontFamily = t, fontWeight = FontWeight.SemiBold),
+        labelSmall = Base.labelSmall.copy(fontFamily = t, fontWeight = FontWeight.SemiBold),
         // Material 3 Expressive's emphasized styles: a step heavier, for what a page leads with
         // (section titles, the main button). Large ones in the title font, as the others.
-        displayLargeEmphasized = Base.displayLarge.title(font, 1000, -0.03, k),
-        displayMediumEmphasized = Base.displayMedium.title(font, 1000, -0.03, k),
-        displaySmallEmphasized = Base.displaySmall.title(font, 1000, -0.02, k),
-        headlineLargeEmphasized = Base.headlineLarge.title(font, 1000, -0.02, k),
-        headlineMediumEmphasized = Base.headlineMedium.title(font, 900, -0.015, k),
-        headlineSmallEmphasized = Base.headlineSmall.title(font, 900, -0.01, k),
-        titleLargeEmphasized = Base.titleLarge.title(font, 800, -0.01, k),
-        titleMediumEmphasized = Base.titleMedium.text(k, t).copy(fontWeight = FontWeight.Bold),
-        titleSmallEmphasized = Base.titleSmall.text(k, t).copy(fontWeight = FontWeight.Bold),
-        bodyLargeEmphasized = Base.bodyLarge.text(k, t).copy(fontWeight = FontWeight.Medium),
-        bodyMediumEmphasized = Base.bodyMedium.text(k, t).copy(fontWeight = FontWeight.Medium),
-        bodySmallEmphasized = Base.bodySmall.text(k, t).copy(fontWeight = FontWeight.Medium),
-        labelLargeEmphasized = Base.labelLarge.text(k, t).copy(fontWeight = FontWeight.Bold),
-        labelMediumEmphasized = Base.labelMedium.text(k, t).copy(fontWeight = FontWeight.Bold),
-        labelSmallEmphasized = Base.labelSmall.text(k, t).copy(fontWeight = FontWeight.Bold),
+        displayLargeEmphasized = Base.displayLarge.title(font, 1000, -0.03),
+        displayMediumEmphasized = Base.displayMedium.title(font, 1000, -0.03),
+        displaySmallEmphasized = Base.displaySmall.title(font, 1000, -0.02),
+        headlineLargeEmphasized = Base.headlineLarge.title(font, 1000, -0.02),
+        headlineMediumEmphasized = Base.headlineMedium.title(font, 900, -0.015),
+        headlineSmallEmphasized = Base.headlineSmall.title(font, 900, -0.01),
+        titleLargeEmphasized = Base.titleLarge.title(font, 800, -0.01),
+        titleMediumEmphasized = Base.titleMedium.copy(fontFamily = t, fontWeight = FontWeight.Bold),
+        titleSmallEmphasized = Base.titleSmall.copy(fontFamily = t, fontWeight = FontWeight.Bold),
+        bodyLargeEmphasized = Base.bodyLarge.copy(fontFamily = t, fontWeight = FontWeight.Medium),
+        bodyMediumEmphasized = Base.bodyMedium.copy(fontFamily = t, fontWeight = FontWeight.Medium),
+        bodySmallEmphasized = Base.bodySmall.copy(fontFamily = t, fontWeight = FontWeight.Medium),
+        labelLargeEmphasized = Base.labelLarge.copy(fontFamily = t, fontWeight = FontWeight.Bold),
+        labelMediumEmphasized = Base.labelMedium.copy(fontFamily = t, fontWeight = FontWeight.Bold),
+        labelSmallEmphasized = Base.labelSmall.copy(fontFamily = t, fontWeight = FontWeight.Bold),
     )
 }
 

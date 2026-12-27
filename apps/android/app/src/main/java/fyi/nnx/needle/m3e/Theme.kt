@@ -33,6 +33,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import fyi.nnx.needle.NeedleApp
+import fyi.nnx.needle.ui.withTextScale
 
 /**
  * Needle M3E's look (M3E.md): Material 3 Expressive with Needle's amber as the app's own colour,
@@ -80,8 +81,7 @@ fun M3Theme(content: @Composable () -> Unit) {
     }
     // Settings › Appearance › Text size, on top of Android's own font size.
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val scale = app.textScale.takeIf { it in 0.5f..2f } ?: 1f
-    val scaled = remember(density, scale) { androidx.compose.ui.unit.Density(density.density, density.fontScale * scale) }
+    val scaled = remember(density, app.textScale) { density.withTextScale(app.textScale) }
     CompositionLocalProvider(
         LocalHapticFeedback provides if (app.haptics) LocalHapticFeedback.current else SilentHaptics,
         androidx.compose.ui.platform.LocalUriHandler provides remember(context) { SafeLinks(context) },
