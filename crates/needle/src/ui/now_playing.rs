@@ -94,17 +94,16 @@ fn top_cover(
     } else {
         let file = super::thumbs::for_square(path, side_len).unwrap_or_else(|| path.into());
         let finish = super::art_fade::Finish::Cover { sides: narrower };
-        layer = layer.children(
-            fade.layers((file, finish), window, cx)
-                .map(|(image, opacity)| {
-                    img(image)
-                        .absolute()
-                        .left(px(x0))
-                        .top_0()
-                        .size(px(side_len))
-                        .opacity(opacity)
-                }),
-        );
+        layer = layer.children(fade.layers(Some((file, finish)), window, cx).map(
+            |(image, opacity)| {
+                img(image)
+                    .absolute()
+                    .left(px(x0))
+                    .top_0()
+                    .size(px(side_len))
+                    .opacity(opacity)
+            },
+        ));
     }
     layer.into_any_element()
 }
@@ -387,6 +386,15 @@ impl AppView {
         if immersive.is_none() {
             self.player_cover.clear(window, cx);
         }
+        let surround = if immersive.is_some() {
+            let path = current
+                .as_ref()
+                .and_then(|item| item.track.artwork.as_deref());
+            self.immersive_light(path, w, imm_h, window, cx)
+        } else {
+            self.cover_light.clear(window, cx);
+            None
+        };
         let top = match tint {
             Some(c) if p.dark => hsla(c.h, (c.s * 0.8).min(0.45), 0.2, 1.),
             Some(c) => hsla(c.h, (c.s * 0.7).min(0.4), 0.86, 1.),
@@ -448,7 +456,7 @@ impl AppView {
             } * fit;
             let layers =
                 self.player_light
-                    .layers((file, super::art_fade::Finish::Player), window, cx);
+                    .layers(Some((file, super::art_fade::Finish::Player)), window, cx);
             Some(
                 div()
                     .absolute()
@@ -721,6 +729,8 @@ impl AppView {
                     linear_color_stop(p.canvas.opacity(0.), 0.4),
                 )))
             })
+            // The light spans the entire window, even under a translucent queue.
+            .children(surround)
             // The immersive cover over the backdrop it melts into.
             // Keep the cover over the song title all the way through a pane transition.
             .children(immersive.map(|layer| div().absolute().top_0().left(px(shift)).child(layer)))

@@ -564,7 +564,7 @@ impl AppView {
         if let Some(file) = blur {
             let layers =
                 self.page_light
-                    .layers((file, super::art_fade::Finish::Header), window, cx);
+                    .layers(Some((file, super::art_fade::Finish::Header)), window, cx);
             glow.children(layers.map(move |(img_data, alpha)| {
                 img(img_data)
                     .absolute()

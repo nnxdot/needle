@@ -738,7 +738,7 @@ impl AppView {
             .child(self.switch_row(
                 "immersive-cover",
                 "Immersive cover",
-                "With the Cover look, artwork fills the top of Now playing and fades into the background.",
+                "Fill the top of Now playing with album art. Choose Silk, Prism or Glow under More → Look in the player.",
                 s.immersive_cover,
                 |this, on, _| this.settings.immersive_cover = on,
                 cx,

@@ -5,7 +5,7 @@ use gpui_component::{Disableable, button::ButtonVariants};
 use needle_core::{audio::QueueItem, scan, update};
 use std::path::PathBuf;
 
-pub(super) const GLASS_BUILD: &str = "Glass Preview 7";
+pub(super) const GLASS_BUILD: &str = "Glass Preview 8";
 
 const CHECK_EVERY: i64 = 24 * 3600;
 

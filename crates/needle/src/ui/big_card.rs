@@ -1410,6 +1410,77 @@ impl AppView {
         cx.notify();
     }
 
+    pub(super) fn set_cover_style(
+        &mut self,
+        style: super::cover_light::Style,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cover_style == style {
+            return;
+        }
+        if let Err(error) = self.library.set_json(super::cover_light::KEY, &style) {
+            self.fail(error.to_string());
+        } else {
+            self.cover_style = style;
+        }
+        cx.notify();
+    }
+
+    fn cover_styles(&self, cx: &mut Context<Self>) -> Div {
+        use super::cover_light::Style;
+        let p = pal(cx);
+        let styles = [
+            (
+                Style::Silk,
+                "Silk",
+                "silk",
+                "Flowing light in the colors of this album",
+            ),
+            (
+                Style::Prism,
+                "Prism",
+                "prism",
+                "Refract the artwork through fluted glass",
+            ),
+            (
+                Style::Glow,
+                "Glow",
+                "blend",
+                "Keep the soft, blurred background",
+            ),
+        ];
+        div()
+            .flex()
+            .flex_shrink_0()
+            .gap(px(3.))
+            .p(px(3.))
+            .rounded(px(12.))
+            .bg(p.ink.opacity(0.05))
+            .children(styles.into_iter().map(|(style, name, icon, help)| {
+                let selected = style == self.cover_style;
+                let ink = if selected { p.accent } else { p.ink_2 };
+                div()
+                    .id(("cover-light", style as usize))
+                    .flex_1()
+                    .h(px(29.))
+                    .flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ink)
+                    .when(selected, |el| el.bg(p.accent_soft))
+                    .when(!selected, |el| el.hover(|s| s.bg(p.ink.opacity(0.07))))
+                    .child(glyph(icon).size(px(16.)).text_color(ink))
+                    .child(name)
+                    .tooltip(tip(help))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_cover_style(style, cx)))
+            }))
+    }
+
     /// More (the phone's drawing A): the song with its stars; Playlist, Radio, the album, the
     /// artist; the Look row; A-B loop, Speed and pitch, Full screen, the floating player, the
     /// visualizer; then the rare rows.
@@ -1760,6 +1831,9 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| this.choose_player_look(id, cx)))
             }));
         body = body.child(heading).child(looks);
+        if look == "cover" && self.settings.immersive_cover {
+            body = body.child(self.cover_styles(cx));
+        }
         // The player's rows.
         // Video quality, while a video's picture shows and it offers more than one (DESIGN
         // part 19): its choices open as the song's menu does its playlists.

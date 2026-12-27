@@ -8,13 +8,14 @@ use std::{path::PathBuf, sync::Arc, time::Instant};
 pub(super) enum Finish {
     Header,
     Player,
+    Surround(super::cover_light::Style, bool),
     Cover { sides: bool },
 }
 
 type Source = (PathBuf, Finish);
 type Texture = Arc<RenderImage>;
 
-fn smooth(x: f32) -> f32 {
+pub(super) fn smooth(x: f32) -> f32 {
     let t = x.clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
@@ -27,7 +28,7 @@ impl Finish {
                 let falloff = (x - 0.72) * 1.18;
                 (1. - smooth(y)) * (0.38 + 0.62 * smooth(1. - falloff * falloff - y * y))
             }
-            Self::Player => 1.,
+            Self::Player | Self::Surround(..) => 1.,
             Self::Cover { sides } => {
                 let foot = smooth((1. - y) / 0.41);
                 let edge = if sides {
@@ -58,6 +59,10 @@ impl Asset for Artwork {
                 .ok()?
                 .decode()
                 .ok()?;
+            if let Finish::Surround(style, dark) = finish {
+                let texture = super::cover_light::render(&img, style, dark)?;
+                return Some(Arc::new(RenderImage::new(vec![image::Frame::new(texture)])));
+            }
             let side = img.width().min(img.height());
             if side == 0 {
                 return None;
@@ -137,21 +142,26 @@ impl ArtFade {
     /// A change made with Reduce Motion on settles immediately, even mid-transition.
     pub(super) fn layers(
         &mut self,
-        source: Source,
+        source: Option<Source>,
         window: &mut Window,
         cx: &mut App,
     ) -> impl Iterator<Item = (Texture, f32)> + use<> {
         let animate = motion::enabled(cx) && !motion::by_key();
-        if self.requested.as_ref() != Some(&source) {
+        if self.requested != source {
             self.animate_on_load = animate;
-            if let Some(old) = self.requested.replace(source.clone()) {
+            if let Some(old) = std::mem::replace(&mut self.requested, source) {
                 cx.remove_asset::<Artwork>(&old);
             }
             self.loaded = false;
         }
-        let cover = matches!(source.1, Finish::Cover { .. });
+        let cover = matches!(self.requested, Some((_, Finish::Cover { .. })));
+        // Returning to Glow dissolves the extra light into the original blur.
+        // There is no replacement texture to load in that case.
         if !self.loaded
-            && let Some(texture) = window.use_asset::<Artwork>(&source, cx)
+            && let Some(texture) = match self.requested.as_ref() {
+                Some(key) => window.use_asset::<Artwork>(key, cx),
+                None => Some(None),
+            }
         {
             self.loaded = true;
             // Rapid skips can finish loading a third image while the second is
@@ -161,8 +171,10 @@ impl ArtFade {
             }
             self.forget_previous(window, cx);
             self.previous = std::mem::replace(&mut self.current, texture);
-            self.since =
-                (animate && self.animate_on_load && self.current.is_some()).then(Instant::now);
+            self.since = (animate
+                && self.animate_on_load
+                && (self.current.is_some() || self.previous.is_some()))
+            .then(Instant::now);
         }
         let t = if animate { self.progress(cover) } else { 1. };
         if t < 1. {

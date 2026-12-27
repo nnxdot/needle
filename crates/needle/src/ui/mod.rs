@@ -17,6 +17,7 @@ mod big_looks;
 mod catalogue_ui;
 mod chrome;
 mod columns;
+mod cover_light;
 mod crate_view;
 mod discord;
 mod doctor;
@@ -1001,6 +1002,8 @@ pub struct AppView {
     page_light: art_fade::ArtFade,
     player_light: art_fade::ArtFade,
     player_cover: art_fade::ArtFade,
+    cover_light: art_fade::ArtFade,
+    cover_style: cover_light::Style,
     /// The film-grain tile, once written (`Some(None)` if it could not be).
     grain_file: Option<Option<PathBuf>>,
     media_keys: Option<media_keys::MediaKeys>,
@@ -1680,6 +1683,11 @@ impl AppView {
                 .ok()
                 .flatten()
                 .unwrap_or_default(),
+            cover_style: library
+                .get_json(cover_light::KEY)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
             home_slot: 0,
             crate_index: 0,
             crate_scroll: 0.,
@@ -1854,6 +1862,7 @@ impl AppView {
             page_light: art_fade::ArtFade::default(),
             player_light: art_fade::ArtFade::default(),
             player_cover: art_fade::ArtFade::default(),
+            cover_light: art_fade::ArtFade::default(),
             grain_file: None,
             media_keys,
             hotkeys: Some(hotkeys),
@@ -4889,6 +4898,7 @@ impl Render for AppView {
         }
         if !self.big && !self.big_moving && !self.immersive {
             self.player_cover.clear(window, cx);
+            self.cover_light.clear(window, cx);
             self.player_light.clear(window, cx);
         }
         // The big player grows over the page, under the usual title bar; once open, it fills the
