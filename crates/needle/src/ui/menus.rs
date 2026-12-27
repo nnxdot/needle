@@ -40,6 +40,12 @@ impl Entry {
             keep: false,
         }
     }
+    fn go_to_artist(artist: Page) -> Self {
+        Self::item("artists", "Go to artist", None, move |this, window, cx| {
+            this.navigate(artist.clone(), window, cx)
+        })
+    }
+
     /// An item that leaves the menu open, for turning several things on or off.
     pub fn item_keep(
         icon: &'static str,
@@ -164,10 +170,8 @@ impl AppView {
             Entry::item("albums", "Go to album", None, move |this, window, cx| {
                 this.navigate(album.clone(), window, cx)
             }),
-            Entry::item("artists", "Go to artist", None, move |this, window, cx| {
-                this.navigate(artist.clone(), window, cx)
-            }),
         ]);
+        entries.extend(artist.map(Entry::go_to_artist));
         entries.extend(super::catalogue_ui::open_in_entry(
             super::catalogue_ui::track_page(&track),
         ));
@@ -444,10 +448,8 @@ impl AppView {
                         Entry::item("albums", "Go to album", None, move |this, window, cx| {
                             this.navigate(album.clone(), window, cx)
                         }),
-                        Entry::item("artists", "Go to artist", None, move |this, window, cx| {
-                            this.navigate(artist.clone(), window, cx)
-                        }),
                     ]);
+                    entries.extend(artist.map(Entry::go_to_artist));
                     entries.extend(super::catalogue_ui::open_in_entry(
                         super::catalogue_ui::track_page(&track),
                     ));
@@ -477,9 +479,9 @@ impl AppView {
                         Entry::item("albums", "Go to album", None, move |this, window, cx| {
                             this.navigate(album.clone(), window, cx)
                         }),
-                        Entry::item("artists", "Go to artist", None, move |this, window, cx| {
-                            this.navigate(artist.clone(), window, cx)
-                        }),
+                    ]);
+                    entries.extend(artist.map(Entry::go_to_artist));
+                    entries.extend([
                         Entry::item(
                             "edit",
                             "Edit tags…",
@@ -1224,15 +1226,14 @@ impl AppView {
         let open = page.clone();
         match &page {
             Page::Album { artist, .. } => {
-                let artist = Page::Artist(artist.clone());
-                entries.extend([
-                    Entry::item("albums", "Open album", None, move |this, window, cx| {
-                        this.navigate(open.clone(), window, cx)
-                    }),
-                    Entry::item("artists", "Go to artist", None, move |this, window, cx| {
-                        this.navigate(artist.clone(), window, cx)
-                    }),
-                ]);
+                let artist = Page::artist(artist);
+                entries.push(Entry::item(
+                    "albums",
+                    "Open album",
+                    None,
+                    move |this, window, cx| this.navigate(open.clone(), window, cx),
+                ));
+                entries.extend(artist.map(Entry::go_to_artist));
             }
             Page::Artist(name) if menu.from_artist_page => {
                 let (blend, position) = (name.clone(), menu.position);

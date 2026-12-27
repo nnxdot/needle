@@ -113,12 +113,9 @@ pub fn album_groups(albums: Vec<AlbumSummary>) -> Vec<Group> {
 pub fn artist_groups(artists: Vec<ArtistSummary>) -> Vec<Group> {
     artists
         .into_iter()
+        .filter(|artist| !super::artist::placeholder(&artist.name))
         .map(|artist| Group {
-            title: if artist.name.is_empty() {
-                "Unknown artist".into()
-            } else {
-                artist.name.clone()
-            },
+            title: artist.name.clone(),
             subtitle: match (artist.albums, artist.tracks) {
                 (1, 1) => "1 track".into(),
                 (1, t) => format!("{t} tracks"),
@@ -1142,7 +1139,7 @@ impl AppView {
                                 let page = source_page
                                     .as_ref()
                                     .map(|s| s.artist_page.clone())
-                                    .unwrap_or_else(|| Some(Page::Artist(artist_name.clone())));
+                                    .unwrap_or_else(|| Page::artist(&artist_name));
                                 // A credit of several artists: each name its own link.
                                 let mut credit = track.clone();
                                 if !track.album_artist.is_empty() {
@@ -1170,19 +1167,18 @@ impl AppView {
                                         .text_size(px(14.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if page.is_some() { p.accent } else { p.ink })
-                                        .when(page.is_some(), |el| {
-                                            el.cursor_pointer().hover(|s| s.underline())
+                                        .when_some(page, |el, page| {
+                                            el.cursor_pointer().hover(|s| s.underline()).on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.navigate(page.clone(), window, cx)
+                                                }),
+                                            )
                                         })
                                         .child(if artist_name.is_empty() {
                                             "Unknown artist".into()
                                         } else {
                                             artist_name
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            if let Some(page) = &page {
-                                                this.navigate(page.clone(), window, cx)
-                                            }
-                                        })),
+                                        }),
                                 )
                             })
                             .when_some(

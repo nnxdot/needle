@@ -1671,15 +1671,17 @@ impl AppView {
                                     })),
                             )
                         })
-                        .child(
-                            pill("big-more-artist", "artists", artist_name.clone(), cx)
-                                .tooltip(tip(format!("Go to the artist, {artist_name}")))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.close_big_more();
-                                    this.big = false;
-                                    this.navigate(artist.clone(), window, cx);
-                                })),
-                        ),
+                        .when_some(artist, |el, artist| {
+                            el.child(
+                                pill("big-more-artist", "artists", artist_name.clone(), cx)
+                                    .tooltip(tip(format!("Go to the artist, {artist_name}")))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.close_big_more();
+                                        this.big = false;
+                                        this.navigate(artist.clone(), window, cx);
+                                    })),
+                            )
+                        }),
                 );
         }
         // Use the playing cover to distinguish the sleeve from the full record.

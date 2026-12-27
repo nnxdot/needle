@@ -1803,8 +1803,11 @@ impl AppView {
     }
 
     /// Where a click on a song's artist goes.
-    pub(super) fn artist_target(&self, track: &Track) -> Page {
-        match self.outside_library_source(track) {
+    pub(super) fn artist_target(&self, track: &Track) -> Option<Page> {
+        if super::artist::placeholder(&track.artist) {
+            return None;
+        }
+        Some(match self.outside_library_source(track) {
             Some(source) => Page::Catalogue {
                 source: source.id,
                 kind: CatKind::Artist,
@@ -1812,7 +1815,7 @@ impl AppView {
                 title: track.artist.clone(),
             },
             None => Page::Artist(track.artist.clone()),
-        }
+        })
     }
 
     /// Where a click on a song's album goes.
@@ -1867,12 +1870,13 @@ impl AppView {
                 &a.album.cover,
                 a.album.year,
                 a.album.source.clone(),
-                (!a.album.artist_id.is_empty()).then(|| Page::Catalogue {
-                    source: a.album.source.id.clone(),
-                    kind: CatKind::Artist,
-                    id: a.album.artist_id.clone(),
-                    title: a.album.artist.clone(),
-                }),
+                (!a.album.artist_id.is_empty() && !super::artist::placeholder(&a.album.artist))
+                    .then(|| Page::Catalogue {
+                        source: a.album.source.id.clone(),
+                        kind: CatKind::Artist,
+                        id: a.album.artist_id.clone(),
+                        title: a.album.artist.clone(),
+                    }),
             ),
             Opened::Playlist(p) => (
                 &p.playlist.title,
