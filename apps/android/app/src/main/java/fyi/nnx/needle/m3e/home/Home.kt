@@ -128,12 +128,16 @@ internal val LocalSourceHome = compositionLocalOf<SourceHome> { error("Missing s
 @Composable
 fun HomeScreen() {
     val nav = LocalNav.current
-    val homeLoad = rememberLoaded { homeShelves(20u).let { HomeData(it, quickStarts(it)) } }
+    val homeLoad = rememberLoaded {
+        val shelves = homeShelves(20u)
+        val lists = playlists()
+        HomeData(shelves, quickStarts(shelves, lists), lists.filter { it.songs > 0u || it.smart }.take(12))
+    }
     val home by homeLoad
     val songCount by rememberLoaded { songCount() }
     val scan by NeedleApp.instance.scan.collectAsState()
     val days by rememberLoaded { onThisDay(java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000, 12u) }
-    val playlists by rememberLoaded { playlists().filter { it.songs > 0u || it.smart }.take(12) }
+    val playlists = home?.playlists
     val sourceHome = LocalSourceHome.current
     val hasLibrary = (songCount ?: 0u) > 0u
     val filters = sourceHome.sources.size > 1 || (sourceHome.on && hasLibrary)
@@ -314,27 +318,27 @@ private class QuickStart(
     val ids: Set<String> = emptySet(),
 )
 
-private class HomeData(val shelves: fyi.nnx.needle.core.HomeShelves, val starts: List<QuickStart>)
+private class HomeData(val shelves: fyi.nnx.needle.core.HomeShelves, val starts: List<QuickStart>, val playlists: List<Playlist>)
 
 /**
  * Start fast, as today: Favorites (with a loved song), your station, the two albums played most,
  * the first two playlists with songs, then albums played last. An even number, six at most;
  * fewer than two, none.
  */
-private fun fyi.nnx.needle.core.Needle.quickStarts(h: fyi.nnx.needle.core.HomeShelves): List<QuickStart> {
+private fun fyi.nnx.needle.core.Needle.quickStarts(h: fyi.nnx.needle.core.HomeShelves, playlists: List<Playlist>): List<QuickStart> {
     val list = mutableListOf<QuickStart>()
-    val loved = runCatching { favorites().map { it.id } }.getOrDefault(emptyList())
+    val loved = runCatching { searchSongIds("rating >= 4 order by title") }.getOrDefault(emptyList())
     if (loved.isNotEmpty()) list += QuickStart("favorites", "Favorites", ids = loved.toSet())
     list += QuickStart(StartStation, "Your station")
     fun album(a: Album) = QuickStart(
         "album/${a.key}",
         a.title.ifBlank { "Unknown album" },
         album = a,
-        ids = runCatching { albumSongs(a.key).map { it.id }.toSet() }.getOrDefault(emptySet()),
+        ids = runCatching { albumSongIds(a.key).toSet() }.getOrDefault(emptySet()),
     )
     h.mostPlayed.take(2).forEach { list += album(it) }
-    runCatching { playlists() }.getOrDefault(emptyList()).asSequence().take(8)
-        .map { p -> p to runCatching { playlistSongs(p.id).map { it.id }.toSet() }.getOrDefault(emptySet()) }
+    playlists.asSequence().take(8)
+        .map { p -> p to runCatching { playlistSongIds(p.id).toSet() }.getOrDefault(emptySet()) }
         .filter { it.second.isNotEmpty() }
         .take(2)
         .forEach { (p, ids) -> list += QuickStart("playlist/${p.id}", p.name.ifBlank { "Playlist" }, playlist = p, ids = ids) }
@@ -347,7 +351,7 @@ private fun playQuick(q: QuickStart) {
     if (q.key == StartStation) return startYourStationNow()
     if (q.playlist != null) return playPlaylist(q.playlist.id, q.playlist.name) { startedFrom.value = q.key }
     NeedleApp.instance.scope.launch(Dispatchers.IO) {
-        val ids = runCatching { if (q.album != null) core.albumSongs(q.album.key).map { it.id } else core.favorites().map { it.id }.shuffled() }
+        val ids = runCatching { if (q.album != null) core.albumSongIds(q.album.key) else core.searchSongIds("rating >= 4 order by title").shuffled() }
             .getOrElse { showMessage(it.message ?: "Could not play these songs"); return@launch }
         if (ids.isEmpty()) return@launch showMessage("Nothing to play yet")
         playSongs(ids)

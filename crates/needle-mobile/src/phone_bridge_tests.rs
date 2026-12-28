@@ -128,6 +128,54 @@ fn compact_mobile_lists_keep_membership_and_order() {
             .unwrap();
     }
 
+    let key = needle.albums().unwrap().remove(0).key;
+    assert_eq!(
+        needle.album_song_ids(key.clone()).unwrap(),
+        needle
+            .album_songs(key)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>()
+    );
+    let video = core::video_track(&CatalogueVideo {
+        source: tag("bridge-index"),
+        id: "clip".into(),
+        title: "Video".into(),
+        ..Default::default()
+    });
+    needle.library.keep_playlist_video(&video).unwrap();
+    let playlist = needle
+        .create_playlist(
+            "Mix".into(),
+            String::new(),
+            vec![
+                "a".into(),
+                video.id.clone(),
+                "d".into(),
+                "c".into(),
+                "a".into(),
+            ],
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        needle.playlist_song_ids(playlist.clone()).unwrap(),
+        needle
+            .playlist_songs(playlist)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>()
+    );
+    needle
+        .rate_batch(vec!["a".into(), "b".into(), "a".into()], 9)
+        .unwrap();
+    assert_eq!(needle.rating("a".into()), 5);
+    assert_eq!(needle.rating("b".into()), 5);
+    needle.rate_batch(vec!["a".into()], 0).unwrap();
+    assert_eq!(needle.rating("a".into()), 0);
+    assert_eq!(needle.rating("b".into()), 5);
     let now = chrono::Utc::now().timestamp();
     for id in ["a", "d", "c"] {
         needle

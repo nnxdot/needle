@@ -44,6 +44,42 @@ fn station_seeds(library: &Library) -> anyhow::Result<Vec<StationSeed>> {
     Ok(seeds)
 }
 
+fn album_ids(library: &Library, key: &str) -> anyhow::Result<Vec<String>> {
+    let parts: [String; 2] = serde_json::from_str(key)?;
+    let db = library.connection()?;
+    let mut statement = db.prepare_cached(
+        "SELECT id FROM tracks WHERE album_artist=? COLLATE NOCASE AND album=? COLLATE NOCASE
+         AND missing=0 ORDER BY disc, track_number, title COLLATE NOCASE, id",
+    )?;
+    Ok(statement
+        .query_map(parts, |row| row.get(0))?
+        .collect::<std::result::Result<_, _>>()?)
+}
+
+fn playlist_ids(library: &Library, id: &str) -> anyhow::Result<Vec<String>> {
+    let Some(playlist) = library.playlist_by_id(id)? else {
+        return Ok(vec![]);
+    };
+    if let Some(rule) = playlist.query {
+        return library.available_ids(&rule);
+    }
+    // Keep repeated occurrences, including playlist-only videos, in their saved order.
+    let db = library.connection()?;
+    let mut statement = db.prepare_cached(
+        "SELECT j.value FROM json_each(?) j
+         LEFT JOIN tracks t ON t.id=j.value
+         LEFT JOIN playlist_videos v ON t.id IS NULL AND v.id=j.value
+         WHERE t.missing=0 OR (v.id IS NOT NULL AND json_valid(v.data)
+           AND coalesce(json_extract(v.data, '$.missing'),0)=0)
+         ORDER BY j.key",
+    )?;
+    Ok(statement
+        .query_map([serde_json::to_string(&playlist.track_ids)?], |row| {
+            row.get(0)
+        })?
+        .collect::<std::result::Result<_, _>>()?)
+}
+
 #[uniffi::export]
 impl Needle {
     pub fn source_revision(&self) -> Result<u64> {
@@ -68,5 +104,13 @@ impl Needle {
 
     pub fn station_seeds(&self) -> Result<Vec<StationSeed>> {
         Ok(station_seeds(&self.library)?)
+    }
+
+    pub fn album_song_ids(&self, key: String) -> Result<Vec<String>> {
+        Ok(album_ids(&self.library, &key)?)
+    }
+
+    pub fn playlist_song_ids(&self, id: String) -> Result<Vec<String>> {
+        Ok(playlist_ids(&self.library, &id)?)
     }
 }
