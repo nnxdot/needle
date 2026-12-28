@@ -167,11 +167,20 @@ pub fn valid_mark(mark: &str) -> Result<(), String> {
 /// plugin turned off, so its songs still say where they are from).
 static KNOWN: LazyLock<RwLock<HashMap<String, ItemSource>>> = LazyLock::new(Default::default);
 
+static SOURCE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn source_generation() -> u64 {
+    SOURCE_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Tell what these sources are called (the plugin host does, each time plugins load).
 pub fn describe_sources(sources: impl IntoIterator<Item = ItemSource>) {
     let mut known = KNOWN.write().unwrap_or_else(|e| e.into_inner());
     for source in sources {
-        known.insert(source.id.clone(), source);
+        if known.get(&source.id) != Some(&source) {
+            known.insert(source.id.clone(), source);
+            SOURCE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
     }
 }
 

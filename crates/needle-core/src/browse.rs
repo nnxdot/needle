@@ -70,7 +70,18 @@ pub struct Subfolder {
 
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "CREATE INDEX IF NOT EXISTS tracks_genre ON tracks(genre COLLATE NOCASE);
+        "CREATE TABLE IF NOT EXISTS source_changes (singleton INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
+        INSERT OR IGNORE INTO source_changes VALUES(1,random() >> 1);
+        CREATE TRIGGER IF NOT EXISTS source_added AFTER INSERT ON tracks
+        WHEN new.path GLOB 'source://*' BEGIN UPDATE source_changes SET revision=revision+1; END;
+        CREATE TRIGGER IF NOT EXISTS source_removed AFTER DELETE ON tracks
+        WHEN old.path GLOB 'source://*' BEGIN UPDATE source_changes SET revision=revision+1; END;
+        CREATE TRIGGER IF NOT EXISTS source_changed AFTER UPDATE OF id,path,artist,album_artist,album,missing ON tracks
+        WHEN (old.path GLOB 'source://*' OR new.path GLOB 'source://*')
+          AND (old.id,old.path,old.artist,old.album_artist,old.album,old.missing)
+           <> (new.id,new.path,new.artist,new.album_artist,new.album,new.missing)
+        BEGIN UPDATE source_changes SET revision=revision+1; END;
+        CREATE INDEX IF NOT EXISTS tracks_genre ON tracks(genre COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS tracks_album_title ON tracks(album COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS tracks_format ON tracks(format COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS tracks_plays ON tracks(play_count);
@@ -84,6 +95,62 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS tracks_has_artists ON tracks(id) WHERE json_extract(data,'$.artists') IS NOT NULL;",
     )?;
     Ok(())
+}
+
+/// The library identity, service identity and grouping keys needed by source badges.
+pub struct SourceRow {
+    pub id: String,
+    pub item_id: String,
+    pub artist: String,
+    pub album_artist: String,
+    pub album: String,
+    pub source: crate::catalogue::ItemSource,
+}
+
+impl Library {
+    /// Opaque freshness token. A new library starts with its own random revision.
+    pub fn source_revision(&self) -> Result<u64> {
+        let revision: i64 = self
+            .connection()?
+            .prepare_cached("SELECT revision FROM source_changes WHERE singleton=1")?
+            .query_row([], |r| r.get(0))?;
+        Ok(revision as u64 ^ crate::catalogue::source_generation().rotate_left(32))
+    }
+
+    /// One indexed scan, without loading the complete track documents.
+    pub fn source_rows(&self) -> Result<Vec<SourceRow>> {
+        let db = self.connection()?;
+        let mut stmt = db.prepare_cached(
+            "SELECT id,path,artist,album_artist,album FROM tracks WHERE path GLOB 'source://*' AND missing=0"
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut sources = std::collections::HashMap::<String, crate::catalogue::ItemSource>::new();
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(1)?;
+            let Some((plugin, item_id)) = crate::sources::parse_path(&path) else {
+                continue;
+            };
+            let source = match sources.get(plugin) {
+                Some(source) => source.clone(),
+                None => {
+                    let source = crate::catalogue::known_source(plugin)
+                        .unwrap_or_else(|| crate::catalogue::ItemSource::plain(plugin));
+                    sources.insert(plugin.to_owned(), source.clone());
+                    source
+                }
+            };
+            result.push(SourceRow {
+                id: row.get(0)?,
+                item_id,
+                artist: row.get(2)?,
+                album_artist: row.get(3)?,
+                album: row.get(4)?,
+                source,
+            });
+        }
+        Ok(result)
+    }
 }
 
 /// Fields whose distinct values can be listed by [`Library::field_values`].
@@ -609,6 +676,52 @@ mod tests {
             added_at: number,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn source_rows_follow_metadata_membership_and_missing_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Library::open(dir.path()).unwrap();
+        let token = || {
+            db.connection()
+                .unwrap()
+                .query_row("SELECT revision FROM source_changes", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        let before = token();
+        let mut t = track("local", "A", "", "Record", 1, 1, 2000, "flac");
+        db.upsert(&t).unwrap();
+        assert_eq!(token(), before);
+        for id in ["one", "two"] {
+            t.id = format!("library-{id}");
+            t.path = crate::sources::path_for(id, "with / slash");
+            db.upsert(&t).unwrap();
+        }
+        let inserted = token();
+        db.upsert(&t).unwrap();
+        db.rate_many(std::slice::from_ref(&t.id), 5).unwrap();
+        assert_eq!(inserted, token());
+        assert_ne!(before, inserted);
+        crate::catalogue::describe_sources([crate::catalogue::ItemSource {
+            name: "One service".into(),
+            ..crate::catalogue::ItemSource::plain("one")
+        }]);
+        let mut rows = db.source_rows().unwrap();
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "library-one");
+        assert_eq!(rows[0].source.name, "One service");
+        assert_eq!(rows[0].item_id, "with / slash");
+        assert_eq!(rows[1].album, rows[0].album);
+        assert_ne!(rows[1].source.id, rows[0].source.id);
+        t.album_artist = "Different".into();
+        db.upsert(&t).unwrap();
+        assert_ne!(token(), inserted);
+        t.missing = true;
+        db.upsert(&t).unwrap();
+        assert_eq!(db.source_rows().unwrap().len(), 1);
     }
 
     #[test]

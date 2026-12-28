@@ -158,7 +158,7 @@ pub enum Msg {
     /// the library's rows (by their lower-case title).
     AlbumRest(Page, Vec<CatalogueSong>, Vec<(String, i64, i64)>),
     /// The source index was read again.
-    Sources(Box<super::marks::SourceIndex>),
+    Sources(Box<super::marks::SourceIndex>, u64),
     /// A tile's play button: its songs, and why they play.
     Play(Result<Vec<CatalogueSong>, String>, String),
     /// A source playlist to play from its tile: all its rows (songs and videos), in order.
@@ -193,6 +193,7 @@ pub struct CatState {
     /// Where each library album and artist is from (for their tiles' marks).
     pub sources: std::rc::Rc<super::marks::SourceIndex>,
     pub sources_read: Option<std::time::Instant>,
+    pub sources_revision: Option<u64>,
     /// The rest of the open library artist from each source (part 10).
     pub more: Option<(String, Vec<catalogue::ArtistPage>)>,
     /// The songs of the open library album that are not in the library yet.
@@ -1000,7 +1001,10 @@ impl AppView {
                     self.cat.album_rest = Some((page, rest));
                 }
             }
-            Msg::Sources(index) => self.cat.sources = std::rc::Rc::new(*index),
+            Msg::Sources(index, revision) => {
+                self.cat.sources = std::rc::Rc::new(*index);
+                self.cat.sources_revision = Some(revision);
+            }
             Msg::Redraw(after) => {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(after).await;
