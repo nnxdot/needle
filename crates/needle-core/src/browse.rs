@@ -351,13 +351,35 @@ impl Library {
              ) GROUP BY needle_lower(album_artist), needle_lower(album)
              ORDER BY count(*) DESC, min(rn) ASC LIMIT ?2",
         )?;
-        let most_played = pick_ranked(
-            "SELECT album_artist, album FROM (
-                SELECT album_artist, album, play_count, row_number() OVER () AS rn
-                FROM (SELECT album_artist, album, play_count FROM tracks WHERE play_count > 0 ORDER BY play_count DESC LIMIT ?1)
-             ) GROUP BY needle_lower(album_artist), needle_lower(album)
-             ORDER BY sum(play_count) DESC, min(rn) ASC LIMIT ?2",
-        )?;
+        // Both shelves rank the same bounded prefix. Number it before grouping so
+        // equal totals keep their old tie breaks, including at the scan boundary.
+        let mut most_played = Vec::new();
+        let mut top_artists = Vec::new();
+        {
+            let mut stmt = db.prepare_cached(
+                "WITH played AS MATERIALIZED (
+                    SELECT *, row_number() OVER () AS rn FROM (
+                        SELECT album_artist,album,artist,play_count FROM tracks
+                        WHERE play_count > 0 ORDER BY play_count DESC LIMIT ?1
+                    )
+                )
+                SELECT album_artist,album FROM (
+                    SELECT album_artist,album FROM played GROUP BY needle_lower(album_artist),needle_lower(album)
+                    ORDER BY sum(play_count) DESC,min(rn) ASC LIMIT ?2
+                ) UNION ALL SELECT artist,NULL FROM (
+                    SELECT artist FROM played GROUP BY needle_lower(artist)
+                    ORDER BY sum(play_count) DESC,artist ASC,min(rn) LIMIT ?2
+                )",
+            )?;
+            let mut rows = stmt.query(params![SCAN, limit_i64])?;
+            while let Some(row) = rows.next()? {
+                if let Some(album) = row.get::<_, Option<String>>(1)? {
+                    most_played.push((row.get(0)?, album));
+                } else {
+                    top_artists.push(row.get::<_, String>(0)?);
+                }
+            }
+        }
 
         // Deduplicate album summary lookups across the four shelves.
         let mut album_cache: std::collections::HashMap<(String, String), Option<AlbumSummary>> =
@@ -392,18 +414,6 @@ impl Library {
         };
 
         // Most played artists, aggregated in SQLite, then one summary row each.
-        let top_artists: Vec<String> = {
-            let mut stmt = db.prepare_cached(
-                "SELECT artist FROM (
-                    SELECT artist, play_count, row_number() OVER () AS rn FROM (
-                        SELECT artist, play_count FROM tracks WHERE play_count > 0 ORDER BY play_count DESC LIMIT ?1
-                    )
-                 ) GROUP BY needle_lower(artist)
-                 ORDER BY sum(play_count) DESC, artist ASC, min(rn) LIMIT ?2",
-            )?;
-            let rows = stmt.query_map(params![SCAN, limit_i64], |r| r.get::<_, String>(0))?;
-            rows.collect::<std::result::Result<_, _>>()?
-        };
         let mut artists = Vec::with_capacity(top_artists.len());
         let mut stmt = db.prepare_cached(
             "SELECT min(t.artist), count(DISTINCT t.album COLLATE NOCASE), count(*), sum(t.duration), sum(t.play_count),
@@ -591,6 +601,50 @@ mod tests {
             ..Default::default()
         }
     }
+
+    #[test]
+    fn home_rankings_share_the_same_bounded_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        let mut t = track("0", "Åsa", "Åsa", "Álbum", 1, 1, 2000, "flac");
+        lib.upsert(&t).unwrap();
+        let empty = lib.home(5).unwrap();
+        assert!(empty.most_played.is_empty() && empty.artists.is_empty());
+        // Equal play counts are read by descending rowid, so the first played row is excluded.
+        let mut db = lib.connection().unwrap();
+        let tx = db.transaction().unwrap();
+        t.play_count = 1;
+        for i in 1..=20001 {
+            let name = match i {
+                1 => "Excluded",
+                2..=10001 => "Åsa",
+                _ => "Éva",
+            };
+            t.artist = name.into();
+            t.album_artist = name.into();
+            t.album = name.into();
+            t.id = i.to_string();
+            t.path = format!("/{i}");
+            Library::upsert_on(&tx, &t).unwrap();
+        }
+        tx.commit().unwrap();
+        let home = lib.home(5).unwrap();
+        assert_eq!(
+            home.most_played
+                .iter()
+                .map(|a| a.album.as_str())
+                .collect::<Vec<_>>(),
+            ["Éva", "Åsa"]
+        );
+        assert_eq!(
+            home.artists
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Åsa", "Éva"]
+        );
+    }
+
     #[test]
     fn decade_covers_match_the_top_thirty_rule() {
         let dir = tempfile::tempdir().unwrap();
