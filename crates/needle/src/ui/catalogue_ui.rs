@@ -1929,7 +1929,7 @@ impl AppView {
             return;
         };
         // A new load: what an earlier page still sends is not this page's.
-        self.generation += 1;
+        self.next_generation();
         // Its answer is here already (back to it, or opened again): its rows and albums again
         // (opening a page clears them).
         if let Some((_, opened)) = self

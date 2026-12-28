@@ -530,6 +530,8 @@ enum Event {
     Loaded(u64, Vec<Track>, usize),
     /// More of the same list: its generation, where the block starts, and the songs.
     LoadedMore(u64, usize, Vec<Track>),
+    /// A concurrent insert or deletion changed the page while its remainder was loading.
+    LoadChanged(u64),
     Groups(u64, Vec<library::Group>),
     History(Box<needle_core::history::HistoryStats>, Vec<Listen>, usize),
     DayListens(chrono::NaiveDate, Result<Vec<Listen>, String>),
@@ -2350,6 +2352,11 @@ impl AppView {
                     self.lookup_busy = false;
                     self.loading = false;
                 }
+                Event::LoadChanged(generation) => {
+                    if generation == self.generation {
+                        self.refresh(cx);
+                    }
+                }
                 Event::Loaded(generation, tracks, total) => {
                     if generation == self.generation {
                         self.tracks = tracks;
@@ -2918,6 +2925,13 @@ impl AppView {
         }
     }
 
+    fn next_generation(&mut self) -> u64 {
+        self.generation += 1;
+        self.load_generation
+            .store(self.generation, Ordering::Relaxed);
+        self.generation
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let choice = self.artist_choice();
         let _slow = bench::Slow::new("refresh");
@@ -2931,7 +2945,10 @@ impl AppView {
         if self.page.is_grid() || self.page == Page::Search {
             self.refresh_source_index();
         }
+        // Cancel the previous load even when the new page has no rows or its filter is invalid.
+        let generation = self.next_generation();
         if !self.page.is_tracks() {
+            self.loading = false;
             return;
         }
         // An account playlist whose songs wait: they are read now ("Loading songs…").
@@ -2957,12 +2974,12 @@ impl AppView {
                 )
             };
         }
-        self.generation += 1;
-        let generation = self.generation;
-        match query::compile(&expression, chrono::Utc::now().timestamp()) {
+        // A shuffled or spread rule has the same order only within one read.
+        let whole = match query::compile(&expression, chrono::Utc::now().timestamp()) {
             Ok(q) => {
                 self.query_error = None;
                 self.explanation = Some(q.explanation);
+                q.order.contains("random") || q.spread.is_some()
             }
             Err(error) => {
                 self.query_error = Some(error.to_string());
@@ -2971,7 +2988,7 @@ impl AppView {
                 cx.notify();
                 return;
             }
-        }
+        };
         if !self.loading {
             self.loading_since = Instant::now();
         }
@@ -2989,9 +3006,8 @@ impl AppView {
         let sender = self.sender.clone();
         let manual = self.manual_playlist();
         let filter = self.search_text(cx);
-        self.load_generation
-            .store(generation, std::sync::atomic::Ordering::Relaxed);
         let current = self.load_generation.clone();
+        let library = library.with_cancel(current.clone(), generation);
         if self.page.is_grid() {
             let page = self.page.clone();
             // Grid pages have no loaded tracks; playing them fetches every match.
@@ -2999,6 +3015,9 @@ impl AppView {
             self.tracks_changed();
             self.matched_total = usize::MAX;
             std::thread::spawn(move || {
+                if current.load(Ordering::Relaxed) != generation {
+                    return;
+                }
                 let result = match &page {
                     Page::Albums => library.albums(&expression).map(library::album_groups),
                     Page::Artists => library
@@ -3015,15 +3034,15 @@ impl AppView {
             cx.notify();
             return;
         }
-        // A shuffled or spread rule is read in one go: its order is only the same within one
-        // read.
-        let whole = query::compile(&expression, chrono::Utc::now().timestamp())
-            .is_ok_and(|q| q.order.contains("random") || q.spread.is_some());
         std::thread::spawn(move || {
+            let wanted = || current.load(Ordering::Relaxed) == generation;
+            if !wanted() {
+                return;
+            }
             let result = (|| -> Result<needle_core::database::SearchPage> {
                 if let Some(list) = manual {
                     let mut tracks = library.playlist_tracks(&list)?;
-                    if !filter.is_empty() {
+                    if !filter.is_empty() && wanted() {
                         let ids = library
                             .search_ids(&filter)?
                             .into_iter()
@@ -3038,35 +3057,65 @@ impl AppView {
                     library.search_page(&expression, 0, FIRST_ROWS)
                 }
             })();
-            let total = match result {
-                Ok(page) => {
-                    let (shown, total) = (page.tracks.len(), page.total);
-                    let _ = sender.send(Event::Loaded(generation, page.tracks, total));
-                    (shown, total)
-                }
+            let page = match result {
+                Ok(page) if wanted() => page,
+                Ok(_) => return,
                 Err(e) => {
                     let _ = sender.send(Event::SearchFailed(generation, format!("{e:#}")));
                     return;
                 }
             };
-            // The rest of the list, a block at a time, while it is still the one asked for.
-            let (mut from, total) = total;
-            if from >= total {
+            let (mut from, total) = (page.tracks.len(), page.total);
+            let first_ids = if from < total {
+                page.tracks.iter().map(|t| t.id.clone()).collect()
+            } else {
+                Vec::new()
+            };
+            let rows = page.tracks;
+            if sender.send(Event::Loaded(generation, rows, total)).is_err()
+                || from >= total
+                || !wanted()
+            {
                 return;
             }
-            // Its order is worked out once: a block read by its place sorts the whole list again.
-            let ids = library.search_ids(&expression).unwrap_or_default();
-            for block in ids.get(from..).unwrap_or_default().chunks(MORE_ROWS) {
-                if current.load(std::sync::atomic::Ordering::Relaxed) != generation {
-                    break;
+            // Indexed order can keep reading the rows directly. For other sorts work out the
+            // order once, then fetch blocks by ID instead of sorting all matches for every block.
+            let offset = from;
+            let mut append = |tracks: Vec<Track>| {
+                if tracks.is_empty() || !wanted() {
+                    return false;
                 }
-                match library.tracks_by_ids(block) {
-                    Ok(tracks) if !tracks.is_empty() => {
-                        let count = tracks.len();
-                        let _ = sender.send(Event::LoadedMore(generation, from, tracks));
-                        from += count;
+                let start = from;
+                from += tracks.len();
+                let rows = tracks;
+                sender
+                    .send(Event::LoadedMore(generation, start, rows))
+                    .is_ok()
+            };
+            let result = if expression.is_empty() {
+                library.stream_default_after(&first_ids, MORE_ROWS, wanted, append)
+            } else {
+                library.search_ids(&expression).and_then(|ids| {
+                    if ids.len() != total || !ids.starts_with(&first_ids) {
+                        return Ok(false);
                     }
-                    _ => break,
+                    for block in ids[offset..].chunks(MORE_ROWS) {
+                        if !wanted() || !append(library.tracks_by_ids(block)?) {
+                            break;
+                        }
+                    }
+                    Ok(true)
+                })
+            };
+            if wanted() {
+                match result {
+                    Ok(stable) if !stable || from != total => {
+                        let _ = sender.send(Event::LoadChanged(generation));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        let _ = sender.send(Event::SearchFailed(generation, format!("{e:#}")));
+                    }
                 }
             }
         });
@@ -4393,6 +4442,7 @@ impl AppView {
 impl Drop for AppView {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
+        self.next_generation();
         self.persist_settings();
         self.player.shutdown();
     }

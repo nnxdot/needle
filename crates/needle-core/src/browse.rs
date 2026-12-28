@@ -151,6 +151,54 @@ impl Library {
         }
         Ok(result)
     }
+
+    /// Continue the indexed order after the independently loaded first page. Return
+    /// false if its boundary moved. The callback must enqueue each block without waiting
+    /// for the UI, so the read transaction lasts only as long as decoding the rows.
+    pub fn stream_default_after(
+        &self,
+        first_ids: &[String],
+        block: usize,
+        wanted: impl Fn() -> bool,
+        mut consume: impl FnMut(Vec<Track>) -> bool,
+    ) -> Result<bool> {
+        if !wanted() {
+            return Ok(true);
+        }
+        let order = query::compile("", 0)?;
+        let mut db = self.connection()?;
+        let snapshot = db.transaction()?;
+        let prefix: Vec<String> = snapshot
+            .prepare_cached(&format!(
+                "SELECT t.id FROM tracks t ORDER BY {} LIMIT ?",
+                order.order
+            ))?
+            .query_map([first_ids.len() as i64], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if prefix != first_ids {
+            return Ok(false);
+        }
+        let mut stmt = snapshot.prepare_cached(&format!(
+            "SELECT t.data,t.rating,t.play_count,t.last_played,t.missing FROM tracks t ORDER BY {} LIMIT ? OFFSET ?", order.order
+        ))?;
+        let mut rows = stmt.query_map(
+            [
+                order.limit.saturating_sub(first_ids.len()) as i64,
+                first_ids.len() as i64,
+            ],
+            Self::row_track,
+        )?;
+        while wanted() {
+            let batch = rows
+                .by_ref()
+                .take(block.max(1))
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if batch.is_empty() || !wanted() || !consume(batch) {
+                break;
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// Fields whose distinct values can be listed by [`Library::field_values`].
@@ -722,6 +770,54 @@ mod tests {
         t.missing = true;
         db.upsert(&t).unwrap();
         assert_eq!(db.source_rows().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn continuation_handles_ties_new_rows_and_canceled_consumers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Library::open(dir.path()).unwrap();
+        let insert = |id| {
+            let mut t = track(id, "A", "", "Record", 1, 1, 2000, "flac");
+            t.title = "Same".into();
+            db.upsert(&t).unwrap();
+        };
+        for id in ["b", "e", "c", "d"] {
+            insert(id);
+        }
+        let first = vec!["b".to_string(), "c".to_string()];
+        let mut rest = Vec::new();
+        assert!(
+            db.stream_default_after(
+                &first,
+                1,
+                || true,
+                |block| {
+                    rest.extend(block.into_iter().map(|t| t.id));
+                    true
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(rest, ["d", "e"]);
+        let mut blocks = 0;
+        db.stream_default_after(
+            &first,
+            1,
+            || true,
+            |_| {
+                blocks += 1;
+                false
+            },
+        )
+        .unwrap();
+        assert_eq!(blocks, 1);
+        db.stream_default_after(&first, 1, || false, |_| panic!())
+            .unwrap();
+        insert("a");
+        assert!(
+            !db.stream_default_after(&first, 1, || true, |_| panic!())
+                .unwrap()
+        );
     }
 
     #[test]
