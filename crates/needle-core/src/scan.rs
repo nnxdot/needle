@@ -549,9 +549,10 @@ fn moved_before_quick_hashes(
     path: &Path,
     size: u64,
 ) -> Result<Option<Track>> {
-    let mut statement = db.prepare(
+    // All but "q1:" as a range: the index on the hash answers it without reading any song.
+    let mut statement = db.prepare_cached(
         "SELECT data,rating,play_count,last_played,missing FROM tracks
-         WHERE content_hash NOT LIKE 'q1:%' AND json_extract(data,'$.cue') IS NULL
+         WHERE (content_hash < 'q1:' OR content_hash >= 'q1;') AND json_extract(data,'$.cue') IS NULL
          AND json_extract(data,'$.file_size')=?",
     )?;
     let candidates: Vec<Track> = statement
