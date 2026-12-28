@@ -693,6 +693,8 @@ pub struct AppView {
     found_shown: u64,
     found_error: Option<String>,
     find_generation: u64,
+    /// The search wanted now (its number), so an older one stops early.
+    find_wanted: std::sync::Arc<std::sync::atomic::AtomicU64>,
     find_text:String,
     select_when_found:bool,
     /// Search before typing: what was looked for before, and the genres and decades to browse
@@ -1652,6 +1654,7 @@ impl AppView {
             found_shown: 0,
             found_error: None,
             find_generation: 0,
+            find_wanted: Default::default(),
             find_text:String::new(),
             select_when_found:false,
             search_recent: vec![],

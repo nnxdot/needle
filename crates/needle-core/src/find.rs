@@ -27,6 +27,9 @@ pub const RULE_EXAMPLES: [(&str, &str); 5] = [
     ("Before 2000", "year < 2000"),
 ];
 
+/// From this many songs on, a search looks for albums, artists and lyrics at the same time.
+const SIDE_BY_SIDE: usize = 1000;
+
 /// Raised when what is kept for a song changes, so every song is read again.
 const VERSION: i64 = 1;
 
@@ -116,6 +119,36 @@ fn closeness(name: &str, query: &str) -> u32 {
     } else {
         0
     }
+}
+
+/// The songs a search matches, read only as far as their places in the answer need it.
+#[derive(Default)]
+struct Matches {
+    any: bool,
+    /// The play count and id of each that is not missing, in the order the rule gives.
+    songs: Vec<(i64, String)>,
+    /// The song whose title answers the search most closely: how closely, its plays, and its id.
+    best: Option<(u32, i64, String)>,
+}
+
+impl Matches {
+    fn add(&mut self, words: &str, id: &str, title: &str, plays: i64, missing: bool) {
+        self.any = true;
+        if missing {
+            return;
+        }
+        self.songs.push((plays, id.into()));
+        let close = closeness(title, words);
+        let best = self.best.as_ref().map(|best| (best.0, best.1));
+        if close > 0 && best.is_none_or(|best| (close, plays) >= best) {
+            self.best = Some((close, plays, id.into()));
+        }
+    }
+}
+
+fn joined<T>(part: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    part.join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// The lyrics as plain text, one line each.
@@ -342,52 +375,64 @@ impl Library {
     /// What `query` finds: songs, albums, and artists it matches (it may be a rule), lines of
     /// lyrics that hold it, and the best of them. `limit` of each, and how many there are.
     pub fn find(&self, query: &str, limit: usize) -> Result<Found> {
+        Ok(self.find_while(query, limit, || true)?.unwrap_or_default())
+    }
+
+    /// As [`Library::find`], but stops with `None` once `wanted` says a newer search is here.
+    pub fn find_while(
+        &self,
+        query: &str,
+        limit: usize,
+        wanted: impl Fn() -> bool,
+    ) -> Result<Option<Found>> {
         let query = query.trim();
         if query.is_empty() {
-            return Ok(Found::default());
+            return Ok(Some(Found::default()));
         }
-        let mut songs = self.search(query)?;
-        let had_any = !songs.is_empty();
-        songs.retain(|t| !t.missing);
+        let words = query.to_lowercase();
+        let Some(mut matches) = self.matches(query, &words, &wanted)? else {
+            return Ok(None);
+        };
         // The most played first, then the order the rule gives.
-        songs.sort_by_key(|t| std::cmp::Reverse(t.play_count));
-        let mut albums = if had_any {
-            let mut a = self.albums(query)?;
-            a.sort_by_key(|a| std::cmp::Reverse(a.play_count));
-            a
-        } else {
-            Vec::new()
+        matches.songs.sort_by_key(|song| std::cmp::Reverse(song.0));
+        let song_count = matches.songs.len();
+        let shown = matches.songs.into_iter().take(limit).map(|song| song.1);
+        let songs = self.tracks_by_ids(&shown.collect::<Vec<_>>())?;
+        let lyrics = || -> Result<_> {
+            let lyrics = self.lyric_matches(query, limit)?;
+            // The preview scans a bounded set, and missing songs can fill that set.
+            let count = self.lyric_count(query)?.max(lyrics.len());
+            Ok((lyrics, count))
         };
-        let mut artists = if had_any {
-            let mut a = self.artists(query)?;
-            a.sort_by_key(|a| std::cmp::Reverse(a.play_count));
-            a
+        let (albums, artists, lyrics) = if song_count >= SIDE_BY_SIDE {
+            std::thread::scope(|scope| {
+                let albums = scope.spawn(|| self.albums(query));
+                let artists = scope.spawn(|| self.artists(query));
+                let lyrics = lyrics();
+                (joined(albums), joined(artists), lyrics)
+            })
+        } else if matches.any {
+            (self.albums(query), self.artists(query), lyrics())
         } else {
-            Vec::new()
+            (Ok(vec![]), Ok(vec![]), lyrics())
         };
-        let lyrics = self.lyric_matches(query, limit)?;
-        // The preview scans a bounded set, and missing songs can fill that set.
-        let lyric_count = self.lyric_count(query)?.max(lyrics.len());
-        let (song_count, album_count, artist_count) = (songs.len(), albums.len(), artists.len());
+        let (mut albums, mut artists, (lyrics, lyric_count)) = (albums?, artists?, lyrics?);
+        albums.sort_by_key(|a| std::cmp::Reverse(a.play_count));
+        artists.sort_by_key(|a| std::cmp::Reverse(a.play_count));
+        let (album_count, artist_count) = (albums.len(), artists.len());
 
         // The best: a name that answers the search most closely; albums, then artists, then
         // songs when two answer as closely, and the most played of each.
-        let wanted = query.to_lowercase();
         let album = albums
             .iter()
-            .map(|a| (closeness(&a.album, &wanted), a))
+            .map(|a| (closeness(&a.album, &words), a))
             .filter(|(c, _)| *c > 0)
             .max_by_key(|(c, a)| (*c, a.play_count));
         let artist = artists
             .iter()
-            .map(|a| (closeness(&a.name, &wanted), a))
+            .map(|a| (closeness(&a.name, &words), a))
             .filter(|(c, _)| *c > 0)
             .max_by_key(|(c, a)| (*c, a.play_count));
-        let song = songs
-            .iter()
-            .map(|s| (closeness(&s.title, &wanted), s))
-            .filter(|(c, _)| *c > 0)
-            .max_by_key(|(c, s)| (*c, s.play_count));
         let mut best: Option<(u32, u32, Best)> = None;
         let mut offer = |score: u32, rank: u32, found: Best| {
             if best
@@ -403,13 +448,14 @@ impl Library {
         if let Some((c, a)) = artist {
             offer(c, 2, Best::Artist(a.clone()));
         }
-        if let Some((c, s)) = song {
-            offer(c, 1, Best::Song(Box::new(s.clone())));
+        if let Some((c, _, id)) = matches.best
+            && let Some(track) = self.track(&id)?
+        {
+            offer(c, 1, Best::Song(Box::new(track)));
         }
-        songs.truncate(limit);
         albums.truncate(limit);
         artists.truncate(limit);
-        Ok(Found {
+        Ok(Some(Found {
             best: best.map(|(_, _, b)| b),
             songs,
             albums,
@@ -419,7 +465,41 @@ impl Library {
             album_count,
             artist_count,
             lyric_count,
-        })
+        }))
+    }
+
+    /// Every song `query` matches; `None` once `wanted` says no.
+    fn matches(
+        &self,
+        query: &str,
+        words: &str,
+        wanted: &impl Fn() -> bool,
+    ) -> Result<Option<Matches>> {
+        let mut matches = Matches::default();
+        let rule = crate::query::compile(query, chrono::Utc::now().timestamp())?;
+        if rule.spread.is_some() {
+            for t in self.search(query)? {
+                matches.add(words, &t.id, &t.title, t.play_count, t.missing);
+            }
+            return Ok(wanted().then_some(matches));
+        }
+        let db = self.connection()?;
+        let mut statement = db.prepare_cached(&format!(
+            "SELECT t.id,t.title,t.play_count,t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}",
+            rule.from(),
+            rule.filter(),
+            rule.order,
+            rule.limit
+        ))?;
+        let mut rows = statement.query(rusqlite::params_from_iter(rule.parameters))?;
+        while let Some(row) = rows.next()? {
+            let (id, title) = (row.get_ref(0)?.as_str()?, row.get_ref(1)?.as_str()?);
+            matches.add(words, id, title, row.get(2)?, row.get(3)?);
+            if matches.songs.len() % 1000 == 999 && !wanted() {
+                return Ok(None);
+            }
+        }
+        Ok(wanted().then_some(matches))
     }
 }
 
@@ -668,6 +748,46 @@ mod tests {
         assert_eq!(words("late sun"), 1);
         assert_eq!(words("north wind"), 1);
         assert_eq!(words("warm rain") + words("early frost"), 0);
+    }
+
+    #[test]
+    fn a_newer_search_stops_an_older_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = Library::open(directory.path()).unwrap();
+        let first = song(
+            directory.path(),
+            "s",
+            "Ember",
+            "Glass Rivers",
+            "Slow Tide",
+            0,
+        );
+        {
+            let mut db = library.connection().unwrap();
+            let tx = db.transaction().unwrap();
+            for number in 0..2500 {
+                let track = Track {
+                    id: format!("s{number}"),
+                    path: format!("/{number}.flac"),
+                    ..first.clone()
+                };
+                Library::upsert_on(&tx, &track).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let asked = std::cell::Cell::new(0);
+        let stopped = library.find_while("ember", 5, || {
+            asked.set(asked.get() + 1);
+            asked.get() < 2
+        });
+        // The second look, still among the songs.
+        assert_eq!((stopped.unwrap(), asked.get()), (None, 2));
+        for rule in ["ember", "ember shuffle by album"] {
+            assert_eq!(library.find_while(rule, 5, || false).unwrap(), None);
+        }
+        let found = library.find_while("ember", 5, || true).unwrap();
+        assert_eq!(found, Some(library.find("ember", 5).unwrap()));
+        assert_eq!(found.unwrap().song_count, 2500);
     }
 
     #[test]
