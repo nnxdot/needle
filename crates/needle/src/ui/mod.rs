@@ -62,6 +62,7 @@ mod plugin_ui;
 mod queue_drag;
 mod radio;
 mod radio_page;
+mod ratings;
 mod record_deck;
 mod remote_ui;
 mod resting;
@@ -592,6 +593,7 @@ enum Event {
     LoadedMore(u64, usize, Vec<SharedTrack>),
     /// A concurrent insert or deletion changed the page while its remainder was loading.
     LoadChanged(u64),
+    Ratings(ratings::Saved),
     Groups(u64, Vec<library::Group>),
     History(Box<needle_core::history::HistoryStats>, Vec<Listen>, usize),
     DayListens(chrono::NaiveDate, Result<Vec<Listen>, String>),
@@ -820,6 +822,7 @@ pub struct AppView {
     /// Pages left by going back, for going forward again (a new page clears it).
     forward: Vec<Page>,
     tracks: Vec<SharedTrack>,
+    ratings: ratings::Ratings,
     /// Bumped whenever `tracks` changes; lets `header()` cache total duration & distinct artist
     /// count in O(1) instead of scanning all 10,000+ tracks and allocating a HashSet every frame.
     tracks_rev: u64,
@@ -1760,6 +1763,12 @@ impl AppView {
             genre_view: 0,
             genre_by_plays: false,
             genre_art: None,
+            ratings: ratings::Ratings::new(
+                library.clone(),
+                player.clone(),
+                plugins.clone(),
+                sender.clone(),
+            ),
             playlist_saves: playlist_saves::PlaylistSaves::new(library.clone()),
             library,
             player,
@@ -2265,6 +2274,9 @@ impl AppView {
             || playback.current.as_ref().map(|i| &i.track.id)
                 != self.playback.current.as_ref().map(|i| &i.track.id);
         self.playback = playback;
+        if let Some(item) = &mut self.playback.current {
+            self.ratings.overlay(&mut item.track);
+        }
         self.poll_web_sign_in(cx);
         #[cfg(debug_assertions)]
         if bench::fake_sound_loading(self) {
@@ -2412,13 +2424,16 @@ impl AppView {
                     self.lookup_busy = false;
                     self.loading = false;
                 }
+                Event::Ratings(saved) => self.ratings_saved(saved),
                 Event::LoadChanged(generation) => {
                     if generation == self.generation {
                         self.refresh(cx);
                     }
                 }
-                Event::Loaded(generation, tracks, total) => {
+                Event::Loaded(generation, mut tracks, total) => {
                     if generation == self.generation {
+                        let complete = tracks.len() >= total;
+                        self.ratings.arriving(&mut tracks, complete);
                         self.tracks = tracks;
                         self.tracks_changed();
                         // The covers of what shows first come before the others that wait.
@@ -2440,8 +2455,10 @@ impl AppView {
                         self.complete_album();
                     }
                 }
-                Event::LoadedMore(generation, from, tracks) => {
+                Event::LoadedMore(generation, from, mut tracks) => {
                     if generation == self.generation && from == self.tracks.len() {
+                        let complete = from + tracks.len() >= self.matched_total;
+                        self.ratings.arriving(&mut tracks, complete);
                         self.tracks.extend(tracks);
                         self.tracks_changed();
                         if self.tracks.len() >= self.matched_total {
@@ -2790,6 +2807,7 @@ impl AppView {
                 }
                 Event::SearchFailed(generation, error) => {
                     if generation == self.generation {
+                        self.ratings.end_load();
                         self.query_error = Some(error);
                         self.loading = false;
                     }
@@ -2986,6 +3004,7 @@ impl AppView {
     }
 
     fn next_generation(&mut self) -> u64 {
+        self.ratings.end_load();
         self.generation += 1;
         self.load_generation
             .store(self.generation, Ordering::Relaxed);
@@ -3778,76 +3797,6 @@ impl AppView {
         }
     }
 
-    fn set_rating(&mut self, ids: &[String], rating: i64) {
-        // The heart pops for a click, not for Ctrl+D.
-        if motion::by_key() {
-            self.heart_pop = None;
-        }
-        if let [id] = ids
-            && rating >= 4
-            && !motion::by_key()
-        {
-            let serial = self.heart_pop.as_ref().map_or(0, |(_, n)| n + 1);
-            self.heart_pop = Some((id.clone(), serial));
-        }
-        // A music video of a song: the heart and stars are the song's (one heart for both).
-        // The playing copy shows the new stars at once.
-        if let Some(item) = self
-            .playback
-            .current
-            .as_mut()
-            .filter(|c| ids.contains(&c.track.id))
-        {
-            item.track.rating = rating;
-        }
-        let known = self.library.known_ids(ids).unwrap_or_default();
-        let ids: Vec<String> = ids
-            .iter()
-            .map(|id| match known.contains(id) {
-                true => id.clone(),
-                false => self.heart_target(id),
-            })
-            .collect();
-        if let Err(e) = self.library.rate_many(&ids, rating) {
-            self.fail(e.to_string());
-            return;
-        }
-        let rated: HashSet<&str> = ids.iter().map(String::as_str).collect();
-        for track in self
-            .tracks
-            .iter_mut()
-            .filter(|track| rated.contains(track.id.as_str()))
-            .map(|track| &mut **track)
-            .chain(self.focused.as_mut().filter(|t| rated.contains(t.id.as_str())))
-        {
-            track.rating = rating;
-        }
-        // A song from a music server is rated on the server too.
-        for id in ids.iter().filter(|id| id.starts_with("src-")) {
-            self.plugins.send(needle_core::plugins::PluginEvent::Rated {
-                track_id: id.clone(),
-                stars: rating,
-            });
-        }
-        // The player's copies too: the Details panel shows the playing song from them.
-        self.player.send(Command::Rated(ids, rating));
-    }
-
-    /// What a heart or stars on `id` act on: its own row; for a music video of a song in the
-    /// queue, the song (`video::heart_id`), as the phones do.
-    fn heart_target(&self, id: &str) -> String {
-        if self.library.track(id).ok().flatten().is_some() {
-            return id.to_string();
-        }
-        self.playback
-            .current
-            .iter()
-            .chain(self.playback.queue.iter())
-            .find(|i| i.track.id == id)
-            .and_then(|i| needle_core::video::heart_id(&self.library, &i.track))
-            .unwrap_or_else(|| id.to_string())
-    }
-
     fn add_to_playlist(&mut self, playlist_id: &str, tracks: Vec<Track>) {
         let Some(mut playlist) = self.playlists.iter().find(|p| p.id == playlist_id).cloned()
         else {
@@ -4469,6 +4418,7 @@ impl Drop for AppView {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.next_generation();
+        self.ratings.finish();
         self.persist_settings();
         self.player.shutdown();
     }

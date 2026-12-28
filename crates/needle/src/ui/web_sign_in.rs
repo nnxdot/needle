@@ -673,18 +673,8 @@ impl AppView {
                 let _ = sender.send(super::Event::Liked(song.id.clone(), answer.err()));
             });
         }
-        let in_library = self
-            .library
-            .track(&self.heart_target(&track.id))
-            .ok()
-            .flatten()
-            .is_some_and(|t| !t.missing);
-        if in_library {
-            self.set_rating(std::slice::from_ref(&track.id), if on { 5 } else { 0 });
-        } else if on {
-            let serial = self.heart_pop.as_ref().map_or(0, |(_, n)| n + 1);
-            self.heart_pop = Some((track.id.clone(), serial));
-        }
+        // A service like is independent of whether the song has a local library row.
+        self.rate_heart(track, if on { 5 } else { 0 });
     }
 }
 
