@@ -3053,11 +3053,19 @@ impl AppView {
             };
             // The rest of the list, a block at a time, while it is still the one asked for.
             let (mut from, total) = total;
-            while from < total && current.load(std::sync::atomic::Ordering::Relaxed) == generation {
-                match library.search_page(&expression, from, MORE_ROWS) {
-                    Ok(page) if !page.tracks.is_empty() => {
-                        let count = page.tracks.len();
-                        let _ = sender.send(Event::LoadedMore(generation, from, page.tracks));
+            if from >= total {
+                return;
+            }
+            // Its order is worked out once: a block read by its place sorts the whole list again.
+            let ids = library.search_ids(&expression).unwrap_or_default();
+            for block in ids.get(from..).unwrap_or_default().chunks(MORE_ROWS) {
+                if current.load(std::sync::atomic::Ordering::Relaxed) != generation {
+                    break;
+                }
+                match library.tracks_by_ids(block) {
+                    Ok(tracks) if !tracks.is_empty() => {
+                        let count = tracks.len();
+                        let _ = sender.send(Event::LoadedMore(generation, from, tracks));
                         from += count;
                     }
                     _ => break,
