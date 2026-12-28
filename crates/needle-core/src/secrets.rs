@@ -410,10 +410,10 @@ mod file_store {
         FOLDER.get().map(|f| f.join("secrets.json"))
     }
 
-    /// Whether secrets are kept in the file: always on Android, and elsewhere when the file is
-    /// there (only a test copy's library has one).
+    /// Whether a test copy's library has its own secrets file.
+    #[cfg(not(target_os = "android"))]
     pub fn active() -> bool {
-        cfg!(target_os = "android") || file().is_some_and(|f| f.is_file())
+        file().is_some_and(|f| f.is_file())
     }
 
     fn read() -> HashMap<String, String> {
