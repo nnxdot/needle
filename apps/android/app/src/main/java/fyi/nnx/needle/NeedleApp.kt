@@ -36,6 +36,18 @@ internal fun Playback.followVideoAfter(previous: Playback?): Boolean =
 internal fun Playback.widgetsChangedSince(previous: Playback?): Boolean =
     previous == null || playing != previous.playing || current?.id != previous.current?.id
 
+/** Only the local notification poll supplies samples, never the displayed computer state. */
+internal class LocalSample(val playback: Playback, val readAt: Long) {
+    fun fresh(now: Long, backgroundIdle: Boolean, remote: Boolean): Playback? =
+        playback.takeIf { backgroundIdle && !remote && now - readAt in 0L..500L }
+
+    fun changedSince(previous: LocalSample?): Boolean =
+        previous == null || playback.widgetsChangedSince(previous.playback) ||
+            playback.queueVersion != previous.playback.queueVersion ||
+            playback.error != previous.playback.error || playback.loading != previous.playback.loading ||
+            playback.switchState != previous.playback.switchState
+}
+
 /** Holds Needle's core for the whole app: the screens and the background player share it. */
 class NeedleApp : Application() {
     lateinit var core: Needle
@@ -64,8 +76,18 @@ class NeedleApp : Application() {
     /** A press from outside the app (a widget): the loop below looks at once, and closely for a moment. */
     private val wakeUp = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     @Volatile private var wokeAt = 0L
+    @Volatile private var notificationSample: LocalSample? = null
+
+    internal fun notificationRead(local: Playback?, readAt: Long) {
+        val previous = notificationSample
+        val sample = local?.let { LocalSample(it, readAt) }
+        notificationSample = sample
+        if (sample != null && sample.changedSince(previous) && backgroundIdle) wakeUp.trySend(Unit)
+    }
+
     fun wake() {
         wokeAt = android.os.SystemClock.uptimeMillis()
+        notificationSample = null
         wakeUp.trySend(Unit)
     }
 
@@ -320,8 +342,10 @@ class NeedleApp : Application() {
             // Video follows the phone even while the widgets show the computer.
             var previousLocal: Playback? = null
             while (isActive) {
-                val local = core.playback()
                 val pc = _remote.value
+                val local = notificationSample?.fresh(
+                    android.os.SystemClock.uptimeMillis(), backgroundIdle && !wasScanning, pc != null || _remoteShown.value,
+                ) ?: core.playback()
                 // Once shown, the computer's player stays while nothing plays here, so pausing
                 // the computer does not swap it for the phone's paused song.
                 val showPc = pc?.current != null && !local.playing &&

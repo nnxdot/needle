@@ -17,6 +17,17 @@ class PlaybackPollingTest {
     private val song = Song("a", "A", "Artist", "Album", 180.0, 1, "FLAC", null, 0)
     private val playing = Playback(song, true, 0.0, 1f, RepeatMode.OFF, false, 0u, 1uL, false, null)
 
+    @Test fun onlyFreshLocalNotificationSamplesCanSupplyBackgroundPlayback() {
+        val sample = LocalSample(playing, 1000)
+        assertSame(playing, sample.fresh(1500, true, false))
+        assertNull(sample.fresh(1501, true, false))
+        assertNull(sample.fresh(1100, false, false))
+        assertNull(sample.fresh(1100, true, true))
+        assertFalse(LocalSample(playing.copy(position = 2.0), 1200).changedSince(sample))
+        assertTrue(LocalSample(playing.copy(playing = false), 1200).changedSince(sample))
+        assertTrue(LocalSample(playing.copy(queueVersion = 2uL), 1200).changedSince(sample))
+    }
+
     @Test fun onlyIdleBackgroundNotificationsSlowDown() {
         val paused = playing.copy(playing = false)
         assertEquals(2000L, NotificationTick.interval(paused, true, false))

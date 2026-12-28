@@ -480,7 +480,9 @@ private class NeedlePlayer(
 
     private val tick = object : Runnable {
         override fun run() {
+            val readAt = android.os.SystemClock.uptimeMillis()
             val local = notification.refresh { invalidateState() }
+            NeedleApp.instance.notificationRead(local, readAt)
             onTick(local)
             handler.postDelayed(this, NotificationTick.interval(local, NeedleApp.instance.backgroundIdle, onComputer()))
         }
