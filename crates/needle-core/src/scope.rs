@@ -137,39 +137,121 @@ fn bands_of(samples: &[f32], rate: f32, bands: usize) -> Vec<f32> {
         return vec![0.; bands];
     }
     let samples = &samples[samples.len() - KEPT..];
-    let mut planner = RealFftPlanner::<f32>::new();
-    let fft = planner.plan_fft_forward(KEPT);
-    let mut input: Vec<f32> = samples
-        .iter()
-        .enumerate()
-        .map(|(i, s)| s * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / KEPT as f32).cos()))
-        .collect();
-    let mut output = fft.make_output_vec();
-    if fft.process(&mut input, &mut output).is_err() {
-        return vec![0.; bands];
+    thread_local! {
+        static ANALYZER: std::cell::RefCell<Analyzer> = std::cell::RefCell::new(Analyzer::new());
     }
-    let bin_hz = rate / KEPT as f32;
-    let (low, high) = (30f32, 16_000f32.min(rate / 2.));
-    (0..bands)
-        .map(|b| {
-            let from = low * (high / low).powf(b as f32 / bands as f32);
-            let to = low * (high / low).powf((b + 1) as f32 / bands as f32);
-            let first = ((from / bin_hz) as usize).max(1);
-            let last = ((to / bin_hz) as usize).max(first + 1).min(output.len());
-            let power = output[first..last]
-                .iter()
-                .map(|c| c.norm_sqr())
-                .fold(0f32, f32::max);
-            // A full-scale sine's peak bin is about (KEPT/4)²; that is 0 dB.
-            let db = 10. * (power / (KEPT as f32 / 4.).powi(2)).max(1e-12).log10();
-            ((db - FLOOR_DB) / (TOP_DB - FLOOR_DB)).clamp(0., 1.)
-        })
-        .collect()
+    ANALYZER.with(|a| a.borrow_mut().measure(samples, rate, bands))
+}
+
+struct Analyzer {
+    fft: std::sync::Arc<dyn realfft::RealToComplex<f32>>,
+    window: Vec<f32>,
+    input: Vec<f32>,
+    output: Vec<realfft::num_complex::Complex32>,
+    scratch: Vec<realfft::num_complex::Complex32>,
+    rate: f32,
+    ranges: Vec<(usize, usize)>,
+}
+
+impl Analyzer {
+    fn new() -> Self {
+        let fft = RealFftPlanner::<f32>::new().plan_fft_forward(KEPT);
+        Self {
+            window: (0..KEPT)
+                .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / KEPT as f32).cos())
+                .collect(),
+            input: fft.make_input_vec(),
+            output: fft.make_output_vec(),
+            scratch: fft.make_scratch_vec(),
+            fft,
+            rate: 0.,
+            ranges: Vec::new(),
+        }
+    }
+
+    fn measure(&mut self, samples: &[f32], rate: f32, bands: usize) -> Vec<f32> {
+        for ((target, sample), weight) in self.input.iter_mut().zip(samples).zip(&self.window) {
+            *target = sample * weight;
+        }
+        if self
+            .fft
+            .process_with_scratch(&mut self.input, &mut self.output, &mut self.scratch)
+            .is_err()
+        {
+            return vec![0.; bands];
+        }
+        let output = &self.output;
+        if rate != self.rate || bands != self.ranges.len() {
+            self.rate = rate;
+            self.ranges.clear();
+            let bin_hz = rate / KEPT as f32;
+            let (low, high) = (30f32, 16_000f32.min(rate / 2.));
+            self.ranges.extend((0..bands).map(|b| {
+                let from = low * (high / low).powf(b as f32 / bands as f32);
+                let to = low * (high / low).powf((b + 1) as f32 / bands as f32);
+                let first = ((from / bin_hz) as usize).max(1).min(output.len());
+                let last = ((to / bin_hz) as usize).max(first + 1).min(output.len());
+                (first, last)
+            }));
+        }
+        self.ranges
+            .iter()
+            .map(|&(first, last)| {
+                let power = output[first..last]
+                    .iter()
+                    .map(|c| c.norm_sqr())
+                    .fold(0f32, f32::max);
+                // A full-scale sine's peak bin is about (KEPT/4)²; that is 0 dB.
+                let db = 10. * (power / (KEPT as f32 / 4.).powi(2)).max(1e-12).log10();
+                ((db - FLOOR_DB) / (TOP_DB - FLOOR_DB)).clamp(0., 1.)
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "compares per-frame FFT setup with plan reuse"]
+    fn review_spectrum() {
+        let samples: Vec<_> = (0..KEPT)
+            .map(|i| (std::f32::consts::TAU * 523. * i as f32 / 48000.).sin())
+            .collect();
+        let fresh = || Analyzer::new().measure(&samples, 48000., 32);
+        let cached = || bands_of(&samples, 48000., 32);
+        assert_eq!(fresh(), cached());
+        for reuse in [false, true] {
+            let start = Instant::now();
+            for _ in 0..2000 {
+                std::hint::black_box(if reuse { cached() } else { fresh() });
+            }
+            println!(
+                "FFT plan reuse={reuse}, per frame {:?}",
+                start.elapsed() / 2000
+            );
+        }
+    }
+
+    #[test]
+    fn reused_plan_matches_fresh_plans_after_silence_and_format_changes() {
+        let mut held = vec![0.; 16];
+        for (rate, bands) in [(48000., 16), (44100., 16), (44100., 24), (48000., 16)] {
+            let samples: Vec<_> = (0..KEPT)
+                .map(|i| (std::f32::consts::TAU * 523. * i as f32 / rate).sin())
+                .collect();
+            let tone = bands_of(&samples, rate, bands);
+            assert_eq!(tone, Analyzer::new().measure(&samples, rate, bands));
+            let silent = bands_of(&vec![0.; KEPT], rate, bands);
+            assert_eq!(silent, vec![0.; bands]);
+            held.resize(bands, 0.);
+            ease(&mut held, &tone, 0.3);
+            let before = held.clone();
+            ease(&mut held, &silent, 0.3);
+            assert!(held.iter().zip(before).any(|(a, b)| *a > 0. && *a < b));
+        }
+    }
 
     #[test]
     fn a_tone_lights_its_own_band() {
