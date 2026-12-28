@@ -916,10 +916,12 @@ impl Library {
         let mut connection = self.connection()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        for id in ids {
-            transaction
-                .prepare_cached("UPDATE tracks SET rating=? WHERE id=?")?
-                .execute(params![rating, id])?;
+        {
+            let mut update = transaction
+                .prepare_cached("UPDATE tracks SET rating=?1 WHERE id=?2 AND rating<>?1")?;
+            for id in ids {
+                update.execute(params![rating, id])?;
+            }
         }
         transaction.commit()?;
         Ok(())
@@ -1898,6 +1900,13 @@ mod tests {
         let ids = ["t".to_string(), "not here".to_string()];
         db.rate_many(&ids, 2).unwrap();
         assert_eq!(db.track("t").unwrap().unwrap().rating, 2);
+        db.connection().unwrap().execute_batch(
+            "CREATE TRIGGER reject_noop BEFORE UPDATE OF rating ON tracks WHEN OLD.rating = NEW.rating
+             BEGIN SELECT RAISE(FAIL,'redundant update'); END;"
+        ).unwrap();
+        db.rate_many(&ids, 2).unwrap();
+        db.rate_many(&["t".to_string(), "t".to_string()], 4)
+            .unwrap();
         assert!(db.rate_many(&ids, 6).is_err());
         assert_eq!(db.known_ids(&ids).unwrap(), HashSet::from(["t".into()]));
         db.rate("t", 5).unwrap();

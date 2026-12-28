@@ -241,6 +241,40 @@ impl Needle {
         Ok(())
     }
 
+    /// One selection is one database transaction and one pass over the player's queue.
+    pub fn rate_batch(&self, mut ids: Vec<String>, stars: u8) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let known = self.library.known_ids(&ids)?;
+        if ids.iter().any(|id| !known.contains(id)) {
+            let state = self.player.state();
+            let mut videos = std::collections::HashMap::new();
+            for item in state.current.iter().chain(state.queue.iter()) {
+                videos.entry(item.track.id.as_str()).or_insert(&item.track);
+            }
+            for id in &mut ids {
+                if !known.contains(id)
+                    && let Some(track) = videos.get(id.as_str())
+                    && let Some(heart) = needle_core::video::heart_id(&self.library, track)
+                {
+                    *id = heart;
+                }
+            }
+        }
+        let stars = stars.min(5) as i64;
+        self.library.rate_many(&ids, stars)?;
+        self.player.send(Command::Rated(ids.clone(), stars));
+        for id in ids {
+            self.rated(&id, stars);
+            self.plugins.send(needle_core::plugins::PluginEvent::Rated {
+                track_id: id,
+                stars,
+            });
+        }
+        Ok(())
+    }
+
     /// Makes a song a favorite (five stars), or takes it out of them. A song of a source that
     /// takes likes now (its `can_like`): the heart likes it on the service (one request), and a
     /// song in the library is a favorite too. `Err` with the plain line ("<source> did not take

@@ -255,4 +255,43 @@ mod tests {
         row.rating = 3;
         assert_ne!(row.rating, copy.rating);
     }
+    #[test]
+    #[ignore = "compares 200 individual commands with a batch"]
+    fn review_queue_ratings() {
+        let rows: Vec<QueueItem> = (0..50000u64)
+            .map(|i| item(&format!("t-{:016x}", i.wrapping_mul(0x9e3779b97f4a7c15))))
+            .collect();
+        let ids = rows
+            .iter()
+            .step_by(250)
+            .map(|q| q.track.id.clone())
+            .collect::<Vec<_>>();
+        let mut singles = Vec::new();
+        let mut batch = Vec::new();
+        for _ in 0..4 {
+            let make = || Queue {
+                pending: rows.clone().into(),
+                cycle: rows.clone(),
+                ..Default::default()
+            };
+            let mut one = make();
+            let mut many = make();
+            let start = Instant::now();
+            for id in &ids {
+                one.rate(std::slice::from_ref(id), 5);
+            }
+            singles.push(start.elapsed());
+            let start = Instant::now();
+            many.rate(&ids, 5);
+            batch.push(start.elapsed());
+            assert!(
+                one.waiting()
+                    .chain(&one.cycle)
+                    .zip(many.waiting().chain(&many.cycle))
+                    .all(|(a, b)| a.track == b.track)
+            );
+        }
+        println!("200 Queue::rate calls, pending 50k + cycle 50k: {singles:?}");
+        println!("1 Queue::rate batch, same rows: {batch:?}");
+    }
 }
