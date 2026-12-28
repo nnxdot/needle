@@ -231,7 +231,12 @@ pub fn import_sheet(library: &Library, cue: &Path) -> Result<usize> {
         seen.insert(path.clone());
         let previous = library.track_by_path(&path)?;
         if previous.as_ref().is_some_and(|t| {
-            t.modified_at == modified && !t.missing && t.content_hash.starts_with("cue2:")
+            t.modified_at == modified
+                && !t.missing
+                && t.cue
+                    .as_ref()
+                    .is_some_and(|span| Path::new(&span.audio) == audio)
+                && t.content_hash.starts_with("cue2:")
         }) {
             continue;
         }
