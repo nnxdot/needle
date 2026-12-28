@@ -704,7 +704,7 @@ fun PlaylistScreen(route: Route.Playlist, open: (Route) -> Unit) {
             Ui.leavePlaylist.tryEmit(route.id)
         }
     }
-    val summaryLoad = rememberLoaded(route.id) { playlists().firstOrNull { it.id == route.id } }
+    val summaryLoad = rememberLoaded(route.id) { playlistById(route.id) }
     val summary by summaryLoad
     val playing = playingId()
     val state = rememberLazyListState()
@@ -1902,7 +1902,7 @@ private fun ReadOnlyNote() {
 private fun fyi.nnx.needle.core.Needle.playlistOrGone(id: String): fyi.nnx.needle.core.PlaylistDetail? = try {
     playlistDetail(id)
 } catch (error: Exception) {
-    if (playlists().any { it.id == id }) throw error else null
+    if (playlistById(id) != null) throw error else null
 }
 
 /** A page whose album, artist, or playlist has gone from the library (new tags, or taken out). */

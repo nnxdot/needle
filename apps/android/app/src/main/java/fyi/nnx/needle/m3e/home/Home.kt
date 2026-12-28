@@ -280,7 +280,7 @@ private fun QuickButtons() {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FilledTonalButton(onClick = { playMix { songs().map { it.id } } }, modifier = Modifier.weight(1.18f).heightIn(min = 50.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
+        FilledTonalButton(onClick = { playMix { searchSongIds("") } }, modifier = Modifier.weight(1.18f).heightIn(min = 50.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
             Icon(Icons.Rounded.Shuffle, null, Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text("Shuffle all", maxLines = 1)

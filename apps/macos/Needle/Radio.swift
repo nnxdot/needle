@@ -119,7 +119,7 @@ struct RadioPage: View {
         Task {
             let started = await store.ask { core -> (String, UInt32) in
                 let top = try core.stats(days: 30).topSongs.compactMap { s in s.songId.map { ($0, s.title) } }
-                let any = try core.songs().randomElement().map { ($0.id, $0.title) }
+                let any = try core.anySong().map { ($0.id, $0.title) }
                 // The first that can start one (a song whose file is gone cannot).
                 var why: Error = NeedleError.Failed(message: "Add music first")
                 for (id, title) in [shown].compactMap({ $0 }) + top + [any].compactMap({ $0 }) {

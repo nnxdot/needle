@@ -931,36 +931,14 @@ impl Needle {
     }
 
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
-        let mut out = vec![];
-        for playlist in self.library.playlists()? {
-            // As its page shows it: without songs whose files are gone.
-            let (songs, first_art, mosaic) = self.library.playlist_summary(&playlist)?;
-            let can = playlist_can(&playlist);
-            out.push(Playlist {
-                source: playlist_source(&playlist),
-                can_rename: can.rename,
-                can_reorder: can.reorder,
-                can_remove_songs: can.remove_songs,
-                can_delete: can.delete,
-                can_add_songs: can.add_songs,
-                songs_waiting: playlist.server.as_ref().is_some_and(|s| s.songs_waiting),
-                listed_count: playlist
-                    .server
-                    .as_ref()
-                    .map_or(0, |s| s.listed_count as u32),
-                server: playlist.server.is_some(),
-                read_only: read_only(&playlist),
-                mosaic,
-                picture: playlist.cover.clone(),
-                artwork: playlist.cover.clone().or(first_art),
-                songs: songs as u32,
-                smart: playlist.query.is_some(),
-                id: playlist.id,
-                name: playlist.name,
-                description: playlist.description,
-            });
-        }
-        Ok(out)
+        let playlists = self.library.playlists()?.into_iter();
+        playlists.map(|playlist| self.listed(playlist)).collect()
+    }
+
+    /// One playlist as `playlists` lists it, without reading the songs of the others.
+    pub fn playlist_by_id(&self, id: String) -> Result<Option<Playlist>> {
+        let playlist = self.library.playlist_by_id(&id)?;
+        playlist.map(|playlist| self.listed(playlist)).transpose()
     }
 
     pub fn playlist_songs(&self, id: String) -> Result<Vec<Song>> {
@@ -1046,6 +1024,15 @@ impl Needle {
             .collect();
         songs.sort_by_cached_key(|s| s.title.to_lowercase());
         Ok(songs)
+    }
+
+    /// Any song whose file is there, for a station before anything has played.
+    pub fn any_song(&self) -> Result<Option<Song>> {
+        let rule = "(not missing) shuffle limit 1";
+        let Some(id) = self.library.available_ids(rule)?.pop() else {
+            return Ok(None);
+        };
+        Ok(self.library.track(&id)?.as_ref().map(Song::from))
     }
 
     /// Every song, by title.
@@ -1431,6 +1418,36 @@ fn with_abilities(track: &Track) -> Song {
 }
 
 impl Needle {
+    /// A playlist as the apps list it.
+    fn listed(&self, playlist: needle_core::model::Playlist) -> Result<Playlist> {
+        // As its page shows it: without songs whose files are gone.
+        let (songs, first_art, mosaic) = self.library.playlist_summary(&playlist)?;
+        let can = playlist_can(&playlist);
+        Ok(Playlist {
+            source: playlist_source(&playlist),
+            can_rename: can.rename,
+            can_reorder: can.reorder,
+            can_remove_songs: can.remove_songs,
+            can_delete: can.delete,
+            can_add_songs: can.add_songs,
+            songs_waiting: playlist.server.as_ref().is_some_and(|s| s.songs_waiting),
+            listed_count: playlist
+                .server
+                .as_ref()
+                .map_or(0, |s| s.listed_count as u32),
+            server: playlist.server.is_some(),
+            read_only: read_only(&playlist),
+            mosaic,
+            picture: playlist.cover.clone(),
+            artwork: playlist.cover.clone().or(first_art),
+            songs: songs as u32,
+            smart: playlist.query.is_some(),
+            id: playlist.id,
+            name: playlist.name,
+            description: playlist.description,
+        })
+    }
+
     /// A playlist's songs as queue items (an account playlist whose songs wait: read first).
     fn playlist_items(&self, id: &str, reason: &str) -> Result<Vec<QueueItem>> {
         Ok(self

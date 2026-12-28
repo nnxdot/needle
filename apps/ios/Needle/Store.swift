@@ -1073,7 +1073,7 @@ final class Store {
             run { core in
                 // From the song played most, or any song when nothing has played yet.
                 let top = try core.stats(days: 30).topSongs.compactMap(\.songId)
-                let any = try core.songs().randomElement()?.id
+                let any = try core.anySong()?.id
                 // The first that can start one (a song whose file is gone cannot).
                 for id in top + [any].compactMap({ $0 }) where (try? core.startRadio(id: id)) != nil { return }
                 throw NeedleError.Failed(message: "Add music first")
@@ -1110,7 +1110,7 @@ final class Store {
             }
         case "playlist":
             Task {
-                if let playlist = await load({ try $0.playlists().first { $0.id == id } }) ?? nil { opening(.playlist(playlist)) }
+                if let playlist = await load({ try $0.playlistById(id: id) }) ?? nil { opening(.playlist(playlist)) }
             }
         default: break
         }

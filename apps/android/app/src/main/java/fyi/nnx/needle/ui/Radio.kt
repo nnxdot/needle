@@ -90,7 +90,7 @@ fun RadioScreen(open: (Route) -> Unit) {
             MixGrid(
                 listOf(
                     Mix("Shuffle all", total?.let { count(it.toInt(), "song") } ?: "", Icons.Rounded.Shuffle, covers?.get("shuffle")) {
-                        playMix { songs().map { it.id } }
+                        playMix { searchSongIds("") }
                     },
                     Mix(
                         "Favorites",
@@ -170,7 +170,7 @@ internal fun startYourStation() {
     showMessage("Tuning in…")
     NeedleApp.instance.scope.launch(Dispatchers.IO) {
         val top = runCatching { core.stats(30u).topSongs.mapNotNull { it.songId } }.getOrDefault(emptyList())
-        val any = runCatching { core.songs().randomOrNull()?.id }.getOrNull()
+        val any = runCatching { core.anySong()?.id }.getOrNull()
         val started = (top + listOfNotNull(any)).firstOrNull { runCatching { core.startRadio(it) }.isSuccess }
         if (started == null) {
             showMessage("Add music first")

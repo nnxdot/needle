@@ -340,7 +340,7 @@ struct PlaylistView: View {
             if !shown.isEmpty { store.run { $0.wantCovers(ids: shown) } }
         case .failure(let error):
             // Gone from the library (a server sync took it away): say so, and go back.
-            if await store.load({ try $0.playlists().contains { $0.id == id } }) == false {
+            if await store.load({ try $0.playlistById(id: id) != nil }) == false {
                 guard !deleted else { return }
                 withFade { gone = true }
                 store.message = "This playlist was removed."
@@ -351,10 +351,10 @@ struct PlaylistView: View {
             }
             return
         }
-        // The whole list only when the picture changed (or the first time): it is costly.
+        // As the list has it, only when the picture changed (or the first time).
         if current == nil || current?.picture != detail?.artwork || Int(current?.songs ?? 0) != detail?.songs.count
             || current?.artwork != (detail?.artwork ?? detail?.songs.first(where: { $0.artwork != nil })?.artwork) {
-            current = await store.load { try $0.playlists().first { $0.id == id } } ?? nil
+            current = await store.load { try $0.playlistById(id: id) } ?? nil
         }
         // An account playlist listed but not read yet: its songs are read now (up to a minute,
         // off the main thread), then the playlist is read again; an error is its plain line.
@@ -365,7 +365,7 @@ struct PlaylistView: View {
             readingSongs = false
             switch answer {
             case .success:
-                current = await store.load { try $0.playlists().first { $0.id == id } } ?? nil
+                current = await store.load { try $0.playlistById(id: id) } ?? nil
                 if let read = await store.load({ try $0.playlistDetail(id: id) }) { detail = read }
             case .failure(let error):
                 readProblem = error.words
