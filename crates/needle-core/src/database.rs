@@ -1300,10 +1300,11 @@ impl Library {
         }
         Ok(Saved::new(merged.id, copy, why))
     }
-    /// Save a playlist as it is (the server playlists' sync).
+    #[cfg(test)]
     pub(crate) fn store_playlist(&self, playlist: &Playlist) -> Result<()> {
         Self::store_playlist_on(&*self.connection()?, playlist)
     }
+    /// Save a playlist as it is (the server playlists' sync).
     pub(crate) fn store_playlist_on(db: &Connection, playlist: &Playlist) -> Result<()> {
         db.execute("INSERT INTO playlists VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,data=excluded.data", params![playlist.id,playlist.name,serde_json::to_string(playlist)?])?;
         Ok(())
