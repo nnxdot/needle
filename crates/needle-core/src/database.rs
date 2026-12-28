@@ -939,11 +939,11 @@ impl Library {
         let mut folders = vec![real.as_str(), path];
         folders.dedup();
         for folder in folders {
-            let base = folder.trim_end_matches(['/', '\\']);
             for separator in ['/', '\\'] {
+                let (first, after) = paths_inside(folder, separator);
                 removed += tx.execute(
-                    "DELETE FROM tracks WHERE substr(path,1,length(?1))=?1",
-                    [format!("{base}{separator}")],
+                    "DELETE FROM tracks WHERE path>=?1 AND path<?2",
+                    [first, after],
                 )?;
             }
         }
