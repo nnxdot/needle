@@ -9,6 +9,12 @@ use needle_core::{
 };
 use std::time::{Duration, Instant};
 
+/// A song's id, in no order as in the app: ordered ones make some queries look far quicker.
+fn track_id(index: usize) -> String {
+    let mixed = (index as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    format!("trk-{mixed:016x}")
+}
+
 fn build_synthetic_library(dir: &std::path::Path, track_count: usize) -> Library {
     let lib = Library::open(dir).unwrap();
     let genres = [
@@ -60,7 +66,7 @@ fn build_synthetic_library(dir: &std::path::Path, track_count: usize) -> Library
         };
         let album_artist = format!("Artist {:03}", album_idx % 350);
         let album = format!("Album {:04}", album_idx);
-        let id = format!("trk-{i:06}");
+        let id = track_id(i);
         let play_count = if i % 3 == 0 {
             ((i * 17) % 45) as i64 + 1
         } else {
@@ -131,7 +137,7 @@ fn build_synthetic_library(dir: &std::path::Path, track_count: usize) -> Library
         let trk_i = (i * 13) % track_count;
         let listen = Listen {
             id: format!("lsn-{i:06}"),
-            track_id: format!("trk-{trk_i:06}"),
+            track_id: track_id(trk_i),
             title: format!("Track Title {trk_i:06}"),
             artist: format!("Artist {:03}", trk_i % 350),
             album: format!("Album {:04}", trk_i % 900),
@@ -187,7 +193,7 @@ fn build_synthetic_library(dir: &std::path::Path, track_count: usize) -> Library
     }
 
     for i in (0..120).map(|k| k * 25) {
-        if let Some(track) = lib.track(&format!("trk-{i:06}")).unwrap() {
+        if let Some(track) = lib.track(&track_id(i)).unwrap() {
             let lyrics = Lyrics {
                 lines: vec![
                     LyricLine {
@@ -307,7 +313,7 @@ fn run_library_benchmark(size: usize) {
     bench("top_tracks(\"Artist 010\", 10)", 5, || {
         lib.top_tracks("Artist 010", 10).unwrap()
     });
-    let ids500: Vec<String> = (0..500).map(|i| format!("trk-{:06}", i * 19)).collect();
+    let ids500: Vec<String> = (0..500).map(|i| track_id(i * 19)).collect();
     bench("tracks_by_ids(500)", 5, || {
         lib.tracks_by_ids(&ids500).unwrap()
     });
@@ -319,7 +325,7 @@ fn run_library_benchmark(size: usize) {
     });
     bench("track(id) x 200", 3, || {
         for i in 0..200 {
-            let _ = lib.track(&format!("trk-{i:06}")).unwrap();
+            let _ = lib.track(&track_id(i)).unwrap();
         }
     });
 }

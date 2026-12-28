@@ -8,6 +8,12 @@ use needle_core::{
 use needle_mobile::Needle;
 use std::time::{Duration, Instant};
 
+/// A song's id, in no order as in the app: ordered ones make some queries look far quicker.
+fn track_id(index: usize) -> String {
+    let mixed = (index as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    format!("trk-{mixed:016x}")
+}
+
 fn seed_library(dir: &std::path::Path, track_count: usize) {
     let lib = Library::open(dir).unwrap();
     let genres = [
@@ -53,7 +59,7 @@ fn seed_library(dir: &std::path::Path, track_count: usize) {
         };
         let album_artist = format!("Artist {:03}", album_idx % 350);
         let album = format!("Album {:04}", album_idx);
-        let id = format!("trk-{i:06}");
+        let id = track_id(i);
         let play_count = if i % 3 == 0 {
             ((i * 17) % 45) as i64 + 1
         } else {
@@ -113,7 +119,7 @@ fn seed_library(dir: &std::path::Path, track_count: usize) {
         let trk_i = (i * 13) % track_count;
         let listen = Listen {
             id: format!("lsn-{i:06}"),
-            track_id: format!("trk-{trk_i:06}"),
+            track_id: track_id(trk_i),
             started_at: base_time + (i as i64) * 300,
             qualified: true,
             ..Default::default()
@@ -204,8 +210,8 @@ fn mobile_bridge_large_library_benchmark() {
     bench("search_song_ids(\"\") [10k]", 5, || {
         needle.search_song_ids("".into()).unwrap()
     });
-    bench("album_of(trk-000500)", 5, || {
-        needle.album_of("trk-000500".into()).unwrap()
+    bench("album_of(one song)", 5, || {
+        needle.album_of(track_id(500)).unwrap()
     });
     bench("home()", 5, || needle.home().unwrap());
     bench("albums() [900 albums]", 5, || needle.albums().unwrap());
