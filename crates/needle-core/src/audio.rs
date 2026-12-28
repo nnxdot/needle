@@ -2241,7 +2241,8 @@ impl Worker {
                 });
             let decoded = match stems {
                 Some(stems) => Ok(Box::new(stems) as Box<dyn Source + Send>),
-                None => crate::audio_file::decode_track(&item.track),
+                // The whole file is here, so reading ahead never waits for a download.
+                None => crate::audio_file::decode_track(&item.track).map(crate::ahead::read),
             };
             match decoded {
                 Ok(source) => self.append(item, source),
