@@ -6,9 +6,13 @@
 //! Needle asks the plugin for a stream link and downloads the song into a cache folder while
 //! the decoder reads what has arrived. A finished download stays in the cache (up to
 //! `CACHE_LIMIT`), so playing it again needs no network.
-use crate::{database::Library, model::Track};
+use crate::{
+    database::{Library, let_others_write},
+    model::Track,
+};
 use anyhow::{Context, Result, bail};
 use rodio::Source;
+use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -243,11 +247,10 @@ pub fn apply(library: &Library, plugin: &str, songs: &[Song]) -> Result<Synced> 
 pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -> Result<Synced> {
     let full = full && !songs.is_empty();
     let now = chrono::Utc::now().timestamp();
-    let mut db = library.connection()?;
-    let tx = db.transaction()?;
+    let db = library.connection()?;
     let mut existing: HashMap<String, Track> = HashMap::new();
     {
-        let mut statement = tx.prepare(
+        let mut statement = db.prepare(
             "SELECT data,rating,play_count,last_played,missing FROM tracks WHERE path >= ?1 AND path < ?2",
         )?;
         let prefix = format!("{SCHEME}{plugin}/");
@@ -259,7 +262,11 @@ pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -
     }
     let mut synced = Synced::default();
     let mut seen = std::collections::HashSet::new();
+    let mut tx = Transaction::new_unchecked(&db, TransactionBehavior::Immediate)?;
+    let mut saved_at = Instant::now();
     for song in songs {
+        // A heart waits for one song of the sync, and not for all of them.
+        tx = let_others_write(&db, tx, &mut saved_at)?;
         let mut track = to_track(plugin, song, now);
         if !seen.insert(track.id.clone()) {
             continue;
@@ -311,6 +318,7 @@ pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -
         if seen.contains(id) {
             continue;
         }
+        tx = let_others_write(&db, tx, &mut saved_at)?;
         if full {
             tx.execute("DELETE FROM tracks WHERE id=?", [id])?;
             tx.execute("DELETE FROM features WHERE track_id=?", [id])?;
