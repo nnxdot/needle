@@ -1358,35 +1358,58 @@ pub fn restore_tag_backup(library: &Library, track_id: &str, backup: &TagBackup)
         },
     )
 }
-fn audio_digest(path: &Path) -> Result<(u32, u16, u64, blake3::Hash)> {
+/// The same PCM identity for tag verification and ReplayGain, independent of chunk size.
+pub(crate) struct AudioDigest {
+    hasher: blake3::Hasher,
+    block: Vec<u8>,
+    count: u64,
+}
+
+impl AudioDigest {
+    const BLOCK: usize = 65_536;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            hasher: blake3::Hasher::new(),
+            block: Vec::with_capacity(Self::BLOCK),
+            count: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, sample: f32) {
+        self.block
+            .extend_from_slice(&sample.to_bits().to_le_bytes());
+        self.count += 1;
+        if self.block.len() == Self::BLOCK {
+            self.hasher.update(&self.block);
+            self.block.clear();
+        }
+    }
+
+    pub(crate) fn finish(mut self, rate: u32, channels: u16) -> Result<String> {
+        if self.count == 0 {
+            bail!("Cannot verify an empty audio stream");
+        }
+        self.hasher.update(&self.block);
+        Ok(format!(
+            "pcm1:{rate}:{channels}:{}:{}",
+            self.count,
+            self.hasher.finalize()
+        ))
+    }
+}
+
+pub(crate) fn audio_identity(path: &Path) -> Result<String> {
     use rodio::Source;
     let decoder =
         crate::audio_file::decode(path).context("Cannot verify audio before writing tags")?;
     let rate = decoder.sample_rate();
     let channels = decoder.channels();
-    /// Hashing sample by sample takes as long as decoding, so the hash gets whole blocks.
-    const BLOCK: usize = 65_536;
-    let mut hasher = blake3::Hasher::new();
-    let mut block = Vec::with_capacity(BLOCK);
-    let mut count = 0;
+    let mut digest = AudioDigest::new();
     for sample in decoder {
-        block.extend_from_slice(&sample.to_bits().to_le_bytes());
-        count += 1;
-        if block.len() == BLOCK {
-            hasher.update(&block);
-            block.clear();
-        }
+        digest.push(sample);
     }
-    hasher.update(&block);
-    if count == 0 {
-        bail!("Cannot verify an empty audio stream");
-    }
-    Ok((rate, channels, count, hasher.finalize()))
-}
-
-pub(crate) fn audio_identity(path: &Path) -> Result<String> {
-    let (rate, channels, count, hash) = audio_digest(path)?;
-    Ok(format!("pcm1:{rate}:{channels}:{count}:{hash}"))
+    digest.finish(rate, channels)
 }
 
 pub fn watch(
