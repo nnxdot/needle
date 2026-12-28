@@ -461,6 +461,7 @@ impl Library {
         )?;
         let mut folders: Vec<Subfolder> = vec![];
         let mut index: std::collections::HashMap<String, usize> = Default::default();
+        let mut previous: Option<usize> = None;
         let mut rows = stmt.query([&prefix, &upper])?;
         while let Some(row) = rows.next()? {
             let path = row.get_ref(0)?.as_str()?;
@@ -469,15 +470,23 @@ impl Library {
                 continue;
             };
             let name = &rest[..cut];
-            let lower = name.to_lowercase();
-            let at = *index.entry(lower).or_insert_with(|| {
-                folders.push(Subfolder {
-                    path: format!("{prefix}{name}"),
-                    name: name.to_string(),
-                    ..Default::default()
-                });
-                folders.len() - 1
-            });
+            // The path index normally gives us a whole folder at a time. Preserve
+            // case-insensitive grouping even if its spellings are interleaved.
+            let at = if let Some(at) = previous
+                && folders[at].name == name
+            {
+                at
+            } else {
+                *index.entry(name.to_lowercase()).or_insert_with(|| {
+                    folders.push(Subfolder {
+                        path: format!("{prefix}{name}"),
+                        name: name.to_string(),
+                        ..Default::default()
+                    });
+                    folders.len() - 1
+                })
+            };
+            previous = Some(at);
             let folder = &mut folders[at];
             folder.tracks += 1;
             if folder.artwork.is_none() {
@@ -754,6 +763,26 @@ mod tests {
         assert_eq!(limited.len(), 1);
         assert_eq!(limited[0].album, "Second");
         assert!(library.albums("year >").is_err());
+    }
+
+    #[test]
+    fn subfolder_runs_keep_later_art_and_case_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Library::open(dir.path()).unwrap();
+        for (i, name) in ["Alpha", "Alpha", "Beta", "alpha"].into_iter().enumerate() {
+            db.upsert(&Track {
+                id: i.to_string(),
+                path: format!("/music/{name}/{i}.flac"),
+                artwork: (i == 1).then(|| "cover.jpg".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let folders = db.subfolders("/music").unwrap();
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0].tracks, 3);
+        assert_eq!(folders[0].artwork.as_deref(), Some("cover.jpg"));
+        assert_eq!(folders[1].tracks, 1);
     }
 
     #[test]
