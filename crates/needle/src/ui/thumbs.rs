@@ -11,7 +11,7 @@ use std::{
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::{
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU32, AtomicU64, Ordering},
         mpsc::{Sender, channel},
     },
@@ -59,42 +59,57 @@ static MADE: AtomicU64 = AtomicU64::new(0);
 /// Where copies are kept; call once at start.
 pub fn start(folder: PathBuf) {
     let (tx, rx) = channel::<(Key, PathBuf)>();
-    // One thread: decoding a large cover is heavy, and a screenful of them at once would
-    // take every core.
-    std::thread::spawn(move || {
-        for (key, out) in rx {
-            let (path, edge, version) = &key;
-            let made = make(path, *edge, &out);
-            if let Some(thumbs) = THUMBS.get() {
-                let mut known = thumbs.known.lock().unwrap_or_else(|p| p.into_inner());
-                let map_key = (path.clone(), *edge);
-                // A cover that cannot be read is drawn as it is (and fails there as before).
-                if stamp(path).as_ref() != Some(version) {
-                    known.remove(&map_key);
-                    let _ = std::fs::remove_file(&out);
-                } else if known.get(&map_key).is_some_and(|(v, _)| v == version) {
-                    known.insert(
-                        map_key,
-                        (
-                            *version,
-                            if made {
-                                Thumb::Ready(out)
-                            } else {
-                                Thumb::Failed(std::time::Instant::now())
-                            },
-                        ),
-                    );
-                }
+    // Decoding a large cover is heavy, so a screenful of them takes a quarter of the cores.
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get() / 4)
+        .clamp(1, 3);
+    let jobs = Arc::new(Mutex::new(rx));
+    for _ in 0..threads {
+        let jobs = jobs.clone();
+        std::thread::spawn(move || {
+            loop {
+                let job = jobs.lock().unwrap_or_else(|p| p.into_inner()).recv();
+                let Ok((key, out)) = job else {
+                    return;
+                };
+                make_copy(&key, out);
             }
-            MADE.fetch_add(1, Ordering::Relaxed);
-        }
-    });
+        });
+    }
     let _ = THUMBS.set(Thumbs {
         folder,
         known: Mutex::default(),
         dims: Mutex::default(),
         jobs: Mutex::new(tx),
     });
+}
+
+/// Makes one copy and tells the window that it can be drawn.
+fn make_copy(key: &Key, out: PathBuf) {
+    let (path, edge, version) = key;
+    let made = make(path, *edge, &out);
+    if let Some(thumbs) = THUMBS.get() {
+        let mut known = thumbs.known.lock().unwrap_or_else(|p| p.into_inner());
+        let map_key = (path.clone(), *edge);
+        // A cover that cannot be read is drawn as it is (and fails there as before).
+        if stamp(path).as_ref() != Some(version) {
+            known.remove(&map_key);
+            let _ = std::fs::remove_file(&out);
+        } else if known.get(&map_key).is_some_and(|(v, _)| v == version) {
+            known.insert(
+                map_key,
+                (
+                    *version,
+                    if made {
+                        Thumb::Ready(out)
+                    } else {
+                        Thumb::Failed(std::time::Instant::now())
+                    },
+                ),
+            );
+        }
+    }
+    MADE.fetch_add(1, Ordering::Relaxed);
 }
 
 /// How many copies have been made so far.
@@ -250,11 +265,8 @@ fn find_copy(path: &str, size: f32, square: bool) -> Option<PathBuf> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut hasher);
     version.hash(&mut hasher);
-    let out = thumbs.folder.join(if edge & SQUARE != 0 {
-        format!("{:016x}-{}s.jpg", hasher.finish(), edge & !SQUARE)
-    } else {
-        format!("{:016x}-{edge}.jpg", hasher.finish())
-    });
+    let cover = format!("{:016x}", hasher.finish());
+    let out = thumbs.folder.join(copy_name(&cover, edge));
     if out.is_file() {
         known.insert(map_key, (version, Thumb::Ready(out.clone())));
         return Some(out);
@@ -273,34 +285,98 @@ fn find_copy(path: &str, size: f32, square: bool) -> Option<PathBuf> {
     None
 }
 
+/// The name of a copy: `cover` stands for the cover's path, size, and time.
+fn copy_name(cover: &str, edge: u32) -> String {
+    let square = if edge & SQUARE != 0 { "s" } else { "" };
+    format!("{cover}-{}{square}.jpg", edge & !SQUARE)
+}
+
+/// The smallest copy of the same cover at least twice as large, when one was made before.
+fn larger_copy(edge: u32, out: &Path) -> Option<PathBuf> {
+    let (cover, _) = out.file_name()?.to_str()?.rsplit_once('-')?;
+    EDGES
+        .iter()
+        .filter(|larger| **larger >= (edge & !SQUARE) * 2)
+        .map(|larger| out.with_file_name(copy_name(cover, larger | (edge & SQUARE))))
+        .find(|copy| copy.is_file())
+}
+
+fn read(path: &Path) -> Option<image::RgbImage> {
+    let picture = image::ImageReader::open(path).ok()?;
+    let picture = picture.with_guessed_format().ok()?.decode().ok()?;
+    Some(picture.into_rgb8())
+}
+
+/// Scales a picture down: a pixel of the copy is the average of the pixels it covers.
+fn shrink(picture: &image::RgbImage, width: u32, height: u32) -> image::RgbImage {
+    // Where a pixel of the copy starts and ends in the picture, in 1/256 pixel.
+    let covers = |at: u32, count: u32, size: u32| {
+        let border = |at: u32| u64::from(at) * u64::from(size) * 256 / u64::from(count);
+        (border(at), border(at + 1))
+    };
+    let overlap = |at: u64, from: u64, to: u64| to.min((at + 1) * 256) - from.max(at * 256);
+    let line = picture.width() as usize * 3;
+    let mut sums = vec![0u32; line];
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 3);
+    for y in 0..height {
+        let (top, bottom) = covers(y, height, picture.height());
+        sums.fill(0);
+        for row in top / 256..bottom.div_ceil(256) {
+            let share = overlap(row, top, bottom) as u32;
+            let values = &picture.as_raw()[row as usize * line..][..line];
+            for (sum, value) in sums.iter_mut().zip(values) {
+                *sum += u32::from(*value) * share;
+            }
+        }
+        for x in 0..width {
+            let (left, right) = covers(x, width, picture.width());
+            let mut pixel = [0u64; 3];
+            for column in left / 256..right.div_ceil(256) {
+                let share = overlap(column, left, right);
+                let sums = &sums[column as usize * 3..][..3];
+                for (total, sum) in pixel.iter_mut().zip(sums) {
+                    *total += u64::from(*sum) * share;
+                }
+            }
+            let area = (bottom - top) * (right - left);
+            pixels.extend(pixel.map(|total| ((total + area / 2) / area) as u8));
+        }
+    }
+    image::RgbImage::from_raw(width, height, pixels).unwrap_or_default()
+}
+
 /// Writes a copy of the cover at `path` no larger than `edge` pixels to `out`.
 fn make(path: &str, edge: u32, out: &Path) -> bool {
-    let image = image::ImageReader::open(path)
-        .ok()
-        .and_then(|r| r.with_guessed_format().ok())
-        .and_then(|r| r.decode().ok());
-    let Some(image) = image else {
+    // A larger copy is read in a few milliseconds, and the cover itself can take fifty.
+    let picture = larger_copy(edge, out)
+        .and_then(|copy| read(&copy))
+        .or_else(|| read(Path::new(path)));
+    let Some(picture) = picture else {
         return false;
     };
+    let (width, height) = picture.dimensions();
     let small = if edge & SQUARE != 0 {
         // Its centred square, scaled down to the edge (never up).
         let edge = edge & !SQUARE;
-        let side = image.width().min(image.height());
-        let square = image.crop_imm(
-            (image.width() - side) / 2,
-            (image.height() - side) / 2,
-            side,
-            side,
-        );
-        if side > edge {
-            square
-                .resize_exact(edge, edge, image::imageops::FilterType::Lanczos3)
-                .to_rgb8()
-        } else {
-            square.to_rgb8()
+        let side = width.min(height);
+        let (left, top) = ((width - side) / 2, (height - side) / 2);
+        let mut square = image::imageops::crop_imm(&picture, left, top, side, side).to_image();
+        if side > edge * 2 {
+            square = shrink(&square, edge * 2, edge * 2);
         }
+        if side > edge {
+            image::imageops::resize(&square, edge, edge, image::imageops::FilterType::Lanczos3)
+        } else {
+            square
+        }
+    } else if width.max(height) > edge {
+        let scaled = |side: u32| {
+            let side = f64::from(side) * f64::from(edge) / f64::from(width.max(height));
+            side.round().max(1.) as u32
+        };
+        shrink(&picture, scaled(width), scaled(height))
     } else {
-        image.thumbnail(edge, edge).to_rgb8()
+        picture
     };
     let Some(folder) = out.parent() else {
         return false;
@@ -325,6 +401,43 @@ fn make(path: &str, edge: u32, out: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_is_the_average_of_the_pixels_it_covers() {
+        // Two and a half pixels to one: the third column counts half on each side.
+        let picture = image::RgbImage::from_fn(5, 5, |x, _| image::Rgb([x as u8 * 40, 7, 255]));
+        let small = shrink(&picture, 2, 1);
+        assert_eq!(small.dimensions(), (2, 1));
+        assert_eq!(small.get_pixel(0, 0).0, [32, 7, 255]);
+        assert_eq!(small.get_pixel(1, 0).0, [128, 7, 255]);
+        assert_eq!(shrink(&picture, 5, 5), picture);
+    }
+
+    #[test]
+    fn a_small_copy_is_made_from_a_larger_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = |edge: u32| folder.path().join(copy_name("00ff", edge));
+        assert_eq!(larger_copy(72, &file(72)), None);
+        for edge in [108, 243, SQUARE | 162] {
+            let side = edge & !SQUARE;
+            image::RgbImage::new(side, side).save(file(edge)).unwrap();
+        }
+        // The next edge up is too close to be scaled down well.
+        assert_eq!(larger_copy(72, &file(72)), Some(file(243)));
+        assert_eq!(
+            larger_copy(SQUARE | 72, &file(SQUARE | 72)),
+            Some(file(SQUARE | 162))
+        );
+        assert_eq!(larger_copy(162, &file(162)), None);
+        let other = folder.path().join(copy_name("00fe", 72));
+        assert_eq!(larger_copy(72, &other), None);
+        // The cover itself is not read then.
+        for edge in [72, SQUARE | 72] {
+            assert!(make("/not/here.jpg", edge, &file(edge)));
+            assert_eq!(image::image_dimensions(file(edge)).unwrap(), (72, 72));
+        }
+        assert!(!make("/not/here.jpg", 162, &file(162)));
+    }
 
     #[test]
     fn a_large_cover_is_drawn_from_a_small_copy_and_a_small_one_as_it_is() {
