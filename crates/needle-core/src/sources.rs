@@ -6,13 +6,9 @@
 //! Needle asks the plugin for a stream link and downloads the song into a cache folder while
 //! the decoder reads what has arrived. A finished download stays in the cache (up to
 //! `CACHE_LIMIT`), so playing it again needs no network.
-use crate::{
-    database::{Library, let_others_write},
-    model::Track,
-};
+use crate::{database::Library, model::Track};
 use anyhow::{Context, Result, bail};
 use rodio::Source;
-use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -258,7 +254,7 @@ pub fn apply(library: &Library, plugin: &str, songs: &[Song]) -> Result<Synced> 
 pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -> Result<Synced> {
     let remove_missing = full && !songs.is_empty();
     let now = chrono::Utc::now().timestamp();
-    let db = library.connection()?;
+    let mut db = library.connection()?;
     let mut existing: HashMap<String, Track> = HashMap::new();
     {
         let mut statement = db.prepare(
@@ -274,15 +270,12 @@ pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -
     let mut synced = Synced::default();
     let mut seen = std::collections::HashSet::new();
     let mut moving_covers = std::collections::HashSet::new();
-    // A full refresh must commit the songs and their playlist memberships together.
-    // Take the locks in the same order as a playlist save, before SQLite's write lock.
+    // Take the playlist lock before SQLite's write lock, as a playlist save does.
     let write = remove_missing.then(crate::server_playlists::writing);
-    let mut tx = Transaction::new_unchecked(&db, TransactionBehavior::Immediate)?;
-    let mut saved_at = Instant::now();
+    // Defer the write lock until the first change. All changes, including missing
+    // flags and the sync timestamp, must roll back together on either kind of sync.
+    let tx = db.transaction()?;
     for song in songs {
-        if !full {
-            tx = let_others_write(&db, tx, &mut saved_at)?;
-        }
         let mut track = to_track(plugin, song, now);
         if !seen.insert(track.id.clone()) {
             continue;
@@ -335,9 +328,6 @@ pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -
             tx.execute("DELETE FROM features WHERE track_id=?", [id])?;
             removed.insert(id.clone());
         } else if !old.missing {
-            if !full {
-                tx = let_others_write(&db, tx, &mut saved_at)?;
-            }
             tx.execute("UPDATE tracks SET missing=1 WHERE id=?", [id])?;
             synced.gone += 1;
         }
@@ -3208,6 +3198,60 @@ mod tests {
         assert!(!lists[1].edited_here());
     }
 
+    // Cross the old one-second commit interval before aborting the next write.
+    fn fail_after_slow_write(library: &Library, trigger: &str) {
+        let db = library.connection().unwrap();
+        db.create_scalar_function(
+            "slow_write",
+            0,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            |_| {
+                std::thread::sleep(Duration::from_millis(1050));
+                Ok(0)
+            },
+        )
+        .unwrap();
+        db.execute_batch(trigger).unwrap();
+        // The next sync checks out this connection with its temporary trigger.
+    }
+
+    #[test]
+    fn sync_rolls_back_slow_missing_updates_and_retries() {
+        let (_dir, library, songs) = refresh_library();
+        fail_after_slow_write(
+            &library,
+            "CREATE TEMP TRIGGER fail_second BEFORE UPDATE OF missing ON main.tracks
+             WHEN OLD.missing=0 AND NEW.missing=1 BEGIN
+                SELECT CASE WHEN (SELECT count(*) FROM tracks WHERE missing=1) = 0 THEN slow_write()
+                            ELSE RAISE(ABORT, 'second missing update') END;
+             END;",
+        );
+        let mut survivor = songs[0].clone();
+        survivor.title = "Renamed".into();
+        let error = apply(&library, "sub", std::slice::from_ref(&survivor)).unwrap_err();
+        assert_eq!(error.to_string(), "second missing update");
+        assert_eq!(status(&library, "sub"), (3, Some(123)));
+        assert_refresh_contents(&library, &songs);
+
+        library
+            .connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_second")
+            .unwrap();
+        let retry = apply(&library, "sub", &[survivor]).unwrap();
+        assert_eq!((retry.updated, retry.gone, retry.removed), (1, 2, 0));
+        assert_eq!(status(&library, "sub").0, 1);
+        assert_ne!(status(&library, "sub").1, Some(123));
+        let ids: Vec<_> = songs.iter().map(|s| track_id("sub", &s.id)).collect();
+        assert_eq!(library.track(&ids[0]).unwrap().unwrap().title, "Renamed");
+        for id in &ids[1..] {
+            assert!(library.track(id).unwrap().unwrap().missing);
+        }
+        for list in library.playlists().unwrap() {
+            assert_eq!(list.track_ids, ids);
+        }
+    }
+
     #[test]
     fn refresh_rolls_back_slow_deletions_and_retries() {
         let (_dir, library, songs) = refresh_library();
@@ -3217,26 +3261,13 @@ mod tests {
         std::fs::write(&art, [b"GIF89a".as_slice(), frame, frame].concat()).unwrap();
         survivor.artwork = Some(art.to_string_lossy().into_owned());
         let moving = crate::media::keep_moving_still_cover(&library, &survivor).unwrap();
-        let db = library.connection().unwrap();
-        db.create_scalar_function(
-            "slow_delete",
-            0,
-            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
-            |_| {
-                std::thread::sleep(Duration::from_millis(1050));
-                Ok(0)
-            },
-        )
-        .unwrap();
-        // Cross the ordinary sync's commit interval, whichever song is deleted first.
-        db.execute_batch(
+        fail_after_slow_write(
+            &library,
             "CREATE TEMP TRIGGER fail_second BEFORE DELETE ON main.tracks BEGIN
-                SELECT CASE WHEN (SELECT count(*) FROM tracks) = 3 THEN slow_delete()
+                SELECT CASE WHEN (SELECT count(*) FROM tracks) = 3 THEN slow_write()
                             ELSE RAISE(ABORT, 'second deletion') END;
              END;",
-        )
-        .unwrap();
-        drop(db); // Return the connection with the temporary trigger for the refresh.
+        );
         let error = apply_with(&library, "sub", &songs[..1], true).unwrap_err();
         assert_eq!(error.to_string(), "second deletion");
         assert_refresh_contents(&library, &songs);

@@ -3,17 +3,13 @@ use crate::{
     query,
 };
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{
-    cell::Cell,
     collections::{HashMap, HashSet},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    sync::{
-        Arc, LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{Duration, Instant},
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
 const MAX_POOLED_CONNECTIONS: usize = 4;
@@ -56,47 +52,6 @@ pub(crate) fn paths_inside(folder: &str, separator: char) -> (String, String) {
     let base = folder.trim_end_matches(['/', '\\']);
     let after = char::from(separator as u8 + 1);
     (format!("{base}{separator}"), format!("{base}{after}"))
-}
-
-/// When a thread of this app last waited for another writer, in milliseconds since the first look.
-static LAST_WAIT: AtomicU64 = AtomicU64::new(0);
-
-fn milliseconds_now() -> u64 {
-    static FIRST_LOOK: LazyLock<Instant> = LazyLock::new(Instant::now);
-    // Never near 0, which stands for no wait so far.
-    1000 + FIRST_LOOK.elapsed().as_millis() as u64
-}
-
-/// Waits for another writer in steps of 1 ms: SQLite's own grow to 100 ms and miss short gaps.
-fn wait_for_writer(tries: i32) -> bool {
-    thread_local!(static SINCE: Cell<Option<Instant>> = const { Cell::new(None) });
-    if tries == 0 {
-        SINCE.set(Some(Instant::now()));
-    }
-    LAST_WAIT.store(milliseconds_now(), Ordering::Relaxed);
-    std::thread::sleep(Duration::from_millis(1));
-    SINCE
-        .get()
-        .is_none_or(|since| since.elapsed() < Duration::from_secs(10))
-}
-
-/// For between two songs of a long job: lets in a writer that waits, and saves once a second.
-pub(crate) fn let_others_write<'connection>(
-    connection: &'connection Connection,
-    transaction: Transaction<'connection>,
-    since: &mut Instant,
-) -> Result<Transaction<'connection>> {
-    let last_wait = LAST_WAIT.load(Ordering::Relaxed);
-    if milliseconds_now() - last_wait > 5 && since.elapsed() < Duration::from_secs(1) {
-        return Ok(transaction);
-    }
-    transaction.commit()?;
-    std::thread::sleep(Duration::from_millis(3));
-    *since = Instant::now();
-    Ok(Transaction::new_unchecked(
-        connection,
-        TransactionBehavior::Immediate,
-    )?)
 }
 
 struct ConnectionPool {
@@ -325,8 +280,8 @@ impl Library {
         {
             return self.checkout(conn);
         }
-        let mut db = Connection::open(&self.pool.path)?;
-        db.busy_handler(Some(wait_for_writer))?;
+        let db = Connection::open(&self.pool.path)?;
+        db.busy_timeout(Duration::from_secs(10))?;
         db.set_prepared_statement_cache_capacity(64);
         let flags = rusqlite::functions::FunctionFlags::SQLITE_UTF8
             | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC;
@@ -1674,30 +1629,23 @@ mod tests {
     }
 
     #[test]
-    fn a_long_job_lets_a_waiting_heart_in() {
+    fn a_rating_saved_before_the_first_sync_write_survives_the_update() {
         let directory = tempfile::tempdir().unwrap();
         let library = Library::open(directory.path()).unwrap();
-        let track = Track {
+        let mut track = Track {
             id: "t".into(),
             path: "/t.flac".into(),
             ..Default::default()
         };
         library.upsert(&track).unwrap();
-        let connection = library.connection().unwrap();
-        let mut transaction =
-            Transaction::new_unchecked(&connection, TransactionBehavior::Immediate).unwrap();
-        let other = library.clone();
-        let heart = std::thread::spawn(move || other.rate("t", 4));
-        let begun = Instant::now();
-        while !heart.is_finished() {
-            assert!(begun.elapsed() < Duration::from_secs(5), "it still waits");
-            // As if just saved, so only the waiting heart is a reason to save again.
-            let mut saved_at = Instant::now();
-            transaction = let_others_write(&connection, transaction, &mut saved_at).unwrap();
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        heart.join().unwrap().unwrap();
-        transaction.commit().unwrap();
+        let mut connection = library.connection().unwrap();
+        let tx = connection.transaction().unwrap();
+        // The sync has the old rating. A second connection saves a heart before
+        // the sync writes its first metadata change.
+        library.rate("t", 4).unwrap();
+        track.title = "Renamed".into();
+        Library::upsert_on(&tx, &track).unwrap();
+        tx.commit().unwrap();
         assert_eq!(library.track("t").unwrap().unwrap().rating, 4);
     }
     #[test]
