@@ -209,24 +209,44 @@ impl Library {
     /// Songs on this device whose own lyrics are not read yet (or changed since), at most
     /// `limit`.
     pub fn lyrics_unread(&self, limit: usize) -> Result<Vec<Track>> {
-        let ids: Vec<String> = self
-            .connection()?
-            .prepare(
-                "SELECT t.id FROM tracks t LEFT JOIN lyrics_text l ON l.track_id=t.id
-                 WHERE t.missing=0 AND t.path NOT LIKE 'source://%' AND t.path NOT LIKE 'http%'
-                 AND (l.track_id IS NULL OR l.version<>? OR l.hash<>t.content_hash) LIMIT ?",
-            )?
-            .query_map(params![VERSION, limit as i64], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        self.tracks_by_ids(&ids)
+        Ok(self.lyrics_after(i64::MIN, limit)?.0)
+    }
+
+    fn lyrics_after(&self, cursor: i64, limit: usize) -> Result<(Vec<Track>, i64)> {
+        let db = self.connection()?;
+        let mut stmt = db.prepare_cached(
+            "SELECT t.data,t.rating,t.play_count,t.last_played,t.missing,t.rowid FROM tracks t
+             LEFT JOIN lyrics_text l ON l.track_id=t.id
+             WHERE t.rowid>? AND t.missing=0 AND t.path NOT LIKE 'source://%' AND t.path NOT LIKE 'http%'
+             AND (l.track_id IS NULL OR l.version<>? OR l.hash<>t.content_hash)
+             ORDER BY t.rowid LIMIT ?",
+        )?;
+        let mut last = cursor;
+        let mut rows = stmt.query(params![cursor, VERSION, limit as i64])?;
+        let mut tracks = Vec::new();
+        while let Some(row) = rows.next()? {
+            last = row.get(5)?;
+            tracks.push(Self::row_track(row)?);
+        }
+        Ok((tracks, last))
     }
 
     /// Reads the own lyrics of up to `limit` songs not read yet. Returns how many it read.
     pub fn read_lyrics(&self, limit: usize) -> Result<usize> {
-        let tracks = self.lyrics_unread(limit)?;
+        let mut cursor = i64::MIN;
+        self.read_lyrics_after(limit, &mut cursor)
+    }
+
+    fn read_lyrics_after(&self, limit: usize, cursor: &mut i64) -> Result<usize> {
+        let (mut tracks, mut last) = self.lyrics_after(*cursor, limit)?;
+        if tracks.is_empty() && *cursor != i64::MIN {
+            // A file in the processed prefix could have changed during the sweep.
+            (tracks, last) = self.lyrics_after(i64::MIN, limit)?;
+        }
         for track in &tracks {
             self.keep_lyrics(track, crate::media::local_lyrics(track).as_ref())?;
         }
+        *cursor = last;
         Ok(tracks.len())
     }
 
@@ -522,6 +542,7 @@ pub fn start_reading_lyrics(library: Library) {
             std::thread::sleep(Duration::from_secs(20));
             let watcher = library.connection();
             let mut settled = None;
+            let mut cursor = i64::MIN;
             loop {
                 // This number changes when any other connection saves: the same one means nothing new to read.
                 let saves: Option<i64> = watcher.as_ref().ok().and_then(|connection| {
@@ -533,7 +554,7 @@ pub fn start_reading_lyrics(library: Library) {
                     std::thread::sleep(Duration::from_secs(60));
                     continue;
                 }
-                let pause = match library.read_lyrics(40) {
+                let pause = match library.read_lyrics_after(40, &mut cursor) {
                     Ok(0) => {
                         settled = saves;
                         Duration::from_secs(60)
@@ -589,6 +610,87 @@ mod tests {
             play_count: plays,
             ..Default::default()
         }
+    }
+
+    #[test]
+    #[ignore = "compares selection of 10k lyric documents, excluding writes"]
+    fn review_lyrics_sweep() {
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        let mut db = lib.connection().unwrap();
+        let tx = db.transaction().unwrap();
+        for n in 0..10000 {
+            let t = Track {
+                id: n.to_string(),
+                path: format!("/fixture/{n}"),
+                content_hash: format!("q1:{n}"),
+                ..Default::default()
+            };
+            Library::upsert_on(&tx, &t).unwrap();
+        }
+        tx.commit().unwrap();
+        let mut sweep = |advance: bool| {
+            db.execute("DELETE FROM lyrics_text", []).unwrap();
+            let mut cursor = i64::MIN;
+            let mut elapsed = Duration::ZERO;
+            let mut all = Vec::new();
+            loop {
+                let start = Instant::now();
+                let mut batch = if advance {
+                    let (mut batch, last) = lib.lyrics_after(cursor, 40).unwrap();
+                    if batch.is_empty() && cursor != i64::MIN {
+                        batch = lib.lyrics_after(i64::MIN, 40).unwrap().0;
+                    }
+                    cursor = last;
+                    batch
+                } else {
+                    let ids = db.prepare_cached(
+                        "SELECT t.id FROM tracks t LEFT JOIN lyrics_text l ON l.track_id=t.id
+                         WHERE t.missing=0 AND t.path NOT LIKE 'source://%' AND t.path NOT LIKE 'http%'
+                         AND (l.track_id IS NULL OR l.version<>? OR l.hash<>t.content_hash) LIMIT 40"
+                    ).unwrap().query_map([VERSION],|r| r.get(0)).unwrap().collect::<rusqlite::Result<Vec<String>>>().unwrap();
+                    lib.tracks_by_ids(&ids).unwrap()
+                };
+                elapsed += start.elapsed();
+                if batch.is_empty() {
+                    break;
+                }
+                let tx = db.transaction().unwrap();
+                for track in batch.drain(..) {
+                    tx.execute(
+                        "INSERT INTO lyrics_text(track_id,hash,version,text) VALUES(?,?,?,'')",
+                        params![track.id, track.content_hash, VERSION],
+                    )
+                    .unwrap();
+                    all.push(track.id);
+                }
+                tx.commit().unwrap();
+            }
+            assert_eq!(all.len(), 10000);
+            println!("10k lyrics including document reads, cursor={advance}: {elapsed:?}");
+            all
+        };
+        assert_eq!(sweep(false), sweep(true));
+    }
+
+    #[test]
+    fn lyric_sweep_wraps_to_changes_behind_the_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        let mut a = song(dir.path(), "a", "First", "Band", "Record", 0);
+        let b = song(dir.path(), "b", "Last", "Band", "Record", 0);
+        lib.upsert(&a).unwrap();
+        lib.upsert(&b).unwrap();
+        let mut cursor = i64::MIN;
+        assert_eq!(lib.read_lyrics_after(1, &mut cursor).unwrap(), 1);
+        a.content_hash = "changed".into();
+        lib.upsert(&a).unwrap();
+        assert_eq!(lib.read_lyrics_after(1, &mut cursor).unwrap(), 1);
+        assert!(kept(&lib, "b").is_some());
+        assert_eq!(lib.lyrics_unread(10).unwrap().len(), 1);
+        assert_eq!(lib.read_lyrics_after(1, &mut cursor).unwrap(), 1);
+        assert_eq!(lib.read_lyrics_after(1, &mut cursor).unwrap(), 0);
     }
 
     #[test]
