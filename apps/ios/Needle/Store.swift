@@ -173,9 +173,8 @@ final class Store {
         queueRequest &+= 1
         requestedPages.removeAll()
         queueVersion = next.queueVersion
-        let (request, version, core) = (queueRequest, queueVersion, core)
-        let count = Int(next.upNext)
-        queueRows = (0..<(queueReaders > 0 || onComputer ? count : 0)).map { QueueRow(id: $0, index: $0) }
+        let count = queueReaders > 0 || onComputer ? Int(next.upNext) : 0
+        queueRows = (0..<count).map { QueueRow(id: $0, index: $0) }
         queueTotals = nil
         upNext = [:]
         if onComputer {
@@ -185,13 +184,8 @@ final class Store {
                 queueTotals = QueueTotals(count: UInt32(songs.count), videos: UInt32(songs.filter(\.isVideo).count),
                                           seconds: songs.reduce(0) { $0 + $1.duration })
             }
-        } else if count > 0, queueReaders == 0 {
-            Task {
-                let songs = await Task.detached { core.upNextFirst(count: 3) }.value
-                guard request == self.queueRequest else { return }
-                self.upNext = Dictionary(uniqueKeysWithValues: songs.enumerated().map { ($0.offset, $0.element) })
-            }
         } else if count > 0 {
+            let (request, version, core) = (queueRequest, queueVersion, core)
             Task {
                 let totals = await Task.detached { core.upNextTotals(version: version) }.value
                 if request == self.queueRequest, count == self.queueRows.count { self.queueTotals = totals }
