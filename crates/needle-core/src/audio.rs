@@ -39,6 +39,31 @@ struct Session {
     /// library row has nothing else to come back from): with their pair, page and ids.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     catalogue: Vec<Track>,
+    /// What a [`Place`] calls this session by.
+    #[serde(default)]
+    number: String,
+}
+/// How far the queue has played on since its session, which names every song in it, was saved.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Place {
+    session: String,
+    /// How many songs of the session's queue are played or playing.
+    taken: usize,
+    current: Option<(String, String)>,
+    position: f64,
+    previous: Vec<(String, String)>,
+    repeat: Repeat,
+    shuffle: bool,
+}
+/// The session saved last, as far as it takes to tell whether it still holds.
+#[derive(Default)]
+struct Kept {
+    number: String,
+    /// A hash of each song that waited, in order, and one of the whole list Repeat All plays.
+    queue: Vec<u64>,
+    cycle: u64,
+    /// Held, so a change to one of them is made in a copy of its own (see [`SharedTrack`]).
+    catalogue: Vec<SharedTrack>,
 }
 /// Where a play open at the quit is kept until the next start.
 const PLAY_KEPT: &str = "playback_listen";
@@ -54,6 +79,18 @@ struct Restored {
     cycle: Vec<QueueItem>,
 }
 impl Session {
+    /// Goes on to where the queue had played to, when `place` is this session's.
+    fn play_on(&mut self, place: Place) {
+        if self.number.is_empty() || self.number != place.session {
+            return;
+        }
+        self.queue.drain(..place.taken.min(self.queue.len()));
+        self.current = place.current;
+        self.position = place.position;
+        self.previous = place.previous;
+        self.repeat = place.repeat;
+        self.shuffle = place.shuffle;
+    }
     fn resolve(&self, library: &Library) -> Restored {
         let mut unique = std::collections::HashSet::new();
         let mut ids = Vec::new();
@@ -681,29 +718,79 @@ impl Queue {
         (queue, position)
     }
     fn session(&self, position: f64) -> Session {
-        let identity = |i: &QueueItem| (i.track.id.clone(), i.reason.clone());
+        let place = self.place(position);
         Session {
-            current: self.active.as_ref().map(identity),
-            queue: self
-                .staged
-                .iter()
-                .chain(self.pending.iter())
-                .chain(self.repeat_tail.iter())
-                .map(identity)
+            current: place.current,
+            queue: self.waiting().map(identity).collect(),
+            position: place.position,
+            repeat: place.repeat,
+            previous: place.previous,
+            cycle: self.cycle.iter().map(identity).collect(),
+            shuffle: place.shuffle,
+            catalogue: self
+                .catalogue_items()
+                .into_iter()
+                .map(|t| (**t).clone())
                 .collect(),
+            number: String::new(),
+        }
+    }
+    /// The part of the session that changes as the queue plays on.
+    fn place(&self, position: f64) -> Place {
+        Place {
+            current: self.active.as_ref().map(identity),
             position,
-            repeat: self.repeat,
             previous: self.previous[self.previous.len().saturating_sub(PREVIOUS_KEPT)..]
                 .iter()
                 .map(identity)
                 .collect(),
-            cycle: self.cycle.iter().map(identity).collect(),
+            repeat: self.repeat,
             shuffle: self.shuffle,
-            catalogue: self.catalogue_items(),
+            ..Default::default()
         }
     }
+    /// The songs after the one playing.
+    fn waiting(&self) -> impl Iterator<Item = &QueueItem> {
+        self.staged
+            .iter()
+            .chain(self.pending.iter())
+            .chain(self.repeat_tail.iter())
+    }
+    /// What to keep of this queue as it is saved whole, as `number`.
+    fn kept(&self, number: String) -> Kept {
+        Kept {
+            number,
+            queue: self.waiting().map(hash_of).collect(),
+            cycle: self.cycle_hash(),
+            catalogue: self.catalogue_items().into_iter().cloned().collect(),
+        }
+    }
+    /// How many songs of the session saved last have played on, when that is all that changed.
+    fn played_on(&self, kept: &Kept) -> Option<usize> {
+        if kept.number.is_empty() {
+            return None;
+        }
+        let waiting: Vec<u64> = self.waiting().map(hash_of).collect();
+        let taken = kept.queue.len().checked_sub(waiting.len())?;
+        let known = |track: &SharedTrack| {
+            let same = |kept: &SharedTrack| std::ptr::eq::<Track>(&**kept, &**track);
+            kept.catalogue.iter().any(same)
+        };
+        (kept.queue[taken..] == waiting
+            && kept.cycle == self.cycle_hash()
+            && self.catalogue_items().into_iter().all(known))
+        .then_some(taken)
+    }
+    fn cycle_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        for item in &self.cycle {
+            hash_of(item).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
     /// The catalogue items in the queue, once each (see `Session::catalogue`).
-    fn catalogue_items(&self) -> Vec<Track> {
+    fn catalogue_items(&self) -> Vec<&SharedTrack> {
         let mut seen = std::collections::HashSet::new();
         self.active
             .iter()
@@ -712,10 +799,9 @@ impl Queue {
             .chain(self.repeat_tail.iter())
             .chain(self.previous.iter().rev().take(PREVIOUS_KEPT))
             .chain(self.cycle.iter())
-            .map(|i| &*i.track)
-            .filter(|t| crate::catalogue::is_catalogue_track(t) && seen.insert(t.id.clone()))
+            .map(|i| &i.track)
+            .filter(|t| crate::catalogue::is_catalogue_track(t) && seen.insert(t.id.as_str()))
             .take(CATALOGUE_KEPT)
-            .cloned()
             .collect()
     }
     fn touch(&mut self) {
@@ -1013,6 +1099,17 @@ impl Queue {
         }
         tail
     }
+}
+
+/// How a saved session names a song in the queue.
+fn identity(item: &QueueItem) -> (String, String) {
+    (item.track.id.clone(), item.reason.clone())
+}
+fn hash_of(item: &QueueItem) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (&item.track.id, &item.reason).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Puts songs in a random order.
@@ -1339,6 +1436,7 @@ struct Worker {
     pending_seek: Option<(f64, Instant)>,
     last_session_save: Instant,
     saved_version: u64,
+    kept: Kept,
     published_version: u64,
     lost: Option<String>,
     progress: (Duration, Instant),
@@ -1480,6 +1578,9 @@ impl Worker {
             .ok()
             .flatten()
             .unwrap_or_default();
+        if let Ok(Some(place)) = library.get_json::<Place>("playback_place") {
+            session.play_on(place);
+        }
         if let Some(mark) = library
             .get_json::<PositionMark>("playback_position")
             .ok()
@@ -1550,6 +1651,7 @@ impl Worker {
             pending_seek: None,
             last_session_save: Instant::now(),
             saved_version,
+            kept: Kept::default(),
             published_version: 0,
             lost: None,
             progress: (Duration::ZERO, Instant::now()),
@@ -1622,8 +1724,22 @@ impl Worker {
             (_, None) => self.resume_position,
         };
         if self.saved_version != self.queue.version {
-            self.library
-                .set_json("playback_session", &self.queue.session(position))?;
+            if let Some(taken) = self.queue.played_on(&self.kept) {
+                let place = Place {
+                    session: self.kept.number.clone(),
+                    taken,
+                    ..self.queue.place(position)
+                };
+                self.library.set_json("playback_place", &place)?;
+            } else {
+                let number = uuid::Uuid::new_v4().to_string();
+                let session = Session {
+                    number: number.clone(),
+                    ..self.queue.session(position)
+                };
+                self.library.set_json("playback_session", &session)?;
+                self.kept = self.queue.kept(number);
+            }
             self.saved_version = self.queue.version;
         }
         let mark = PositionMark {
@@ -4968,6 +5084,67 @@ mod tests {
         rig.worker.tick().unwrap();
         assert_eq!(opener.opened().len(), 2);
         assert!(rig.worker.playing);
+    }
+
+    #[test]
+    fn playing_on_saves_the_place_and_an_edit_the_whole_queue() {
+        let mut rig = rig(FakeOpener::with(&[], Some("Speakers")), Settings::default());
+        let list = rig.items(&["a", "b", "c", "d", "e"]);
+        for item in &list {
+            let track = Track {
+                path: item.track.id.clone(),
+                ..(*item.track).clone()
+            };
+            rig.worker.library.upsert(&track).unwrap();
+        }
+        let library = rig.worker.library.clone();
+        let session = || library.get_json::<Session>("playback_session").unwrap();
+        let restart = || {
+            let state = Arc::new(Mutex::new(PlaybackState::default()));
+            let opener = Box::new(FakeOpener::default());
+            let queue = Worker::new(library.clone(), state, Settings::default(), opener).queue;
+            (
+                ids(&queue.previous),
+                ids(&queue.active),
+                ids(&queue.pending),
+                queue.repeat,
+            )
+        };
+        rig.run(Command::Play(list));
+        rig.until_active("a");
+        rig.run(Command::Toggle);
+        rig.run(Command::Persist);
+        let whole = session().unwrap();
+        assert_eq!(whole.queue.len(), 4);
+        assert_eq!(restart().1, ["a"]);
+        // Two songs on, and another repeat: the session as it was, and the place in it.
+        for song in ["b", "c"] {
+            rig.run(Command::Next);
+            rig.until_active(song);
+        }
+        rig.run(Command::Repeat(Repeat::All));
+        rig.run(Command::Persist);
+        assert_eq!(session().unwrap().number, whole.number);
+        let place = library.get_json::<Place>("playback_place").unwrap();
+        assert_eq!(place.unwrap().taken, 2);
+        let now = |previous: &[&str], active: &str, pending: &[&str]| {
+            let list = |songs: &[&str]| songs.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+            (list(previous), list(&[active]), list(pending), Repeat::All)
+        };
+        assert_eq!(restart(), now(&["a", "b"], "c", &["d", "e"]));
+        // Another order: all of it is saved, and the old place says nothing about it.
+        rig.run(Command::Move(0, 1));
+        rig.run(Command::Persist);
+        let edited = session().unwrap();
+        assert!(!edited.number.is_empty() && edited.number != whole.number);
+        assert_eq!(restart(), now(&["a", "b"], "c", &["e", "d"]));
+        // A session of an older Needle has no number.
+        let old = Session {
+            number: String::new(),
+            ..edited
+        };
+        library.set_json("playback_session", &old).unwrap();
+        assert_eq!(restart(), now(&["a", "b"], "c", &["e", "d"]));
     }
 
     #[test]
