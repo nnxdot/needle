@@ -364,7 +364,7 @@ mod tests {
         let mut block = [row.clone()];
         ratings.arriving(&mut block, false);
         assert_eq!(block[0].rating, 4);
-        ratings.preview.begin(1, &[id.clone()], 3);
+        ratings.preview.begin(1, std::slice::from_ref(&id), 3);
         let mut block = [row];
         ratings.arriving(&mut block, true);
         assert_eq!(block[0].rating, 3);

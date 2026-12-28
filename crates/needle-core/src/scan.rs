@@ -2146,7 +2146,7 @@ mod tests {
             library.upsert(&track).unwrap();
         }
         let lookup =
-            || moved_before_quick_hashes(&*library.connection().unwrap(), &path, 8).unwrap();
+            || moved_before_quick_hashes(&library.connection().unwrap(), &path, 8).unwrap();
         assert!(lookup().is_none());
         library.upsert(&old).unwrap();
         assert_eq!(lookup().unwrap().id, old.id);
