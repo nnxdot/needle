@@ -2221,10 +2221,27 @@ impl AppView {
                 let albums = match known {
                     Some(albums) => albums,
                     None => {
-                        let albums = self.library.artist_albums(&artist).unwrap_or_default();
-                        *self.list_measure.more_by.borrow_mut() =
-                            Some((artist.clone(), albums.clone()));
-                        albums
+                        // Read off the window's thread: the shelf comes a moment after the page.
+                        *self.list_measure.more_by.borrow_mut() = Some((artist.clone(), vec![]));
+                        let library = self.library.clone();
+                        cx.spawn(async move |this, cx| {
+                            let name = artist.clone();
+                            let albums = cx
+                                .background_executor()
+                                .spawn(
+                                    async move { library.artist_albums(&name).unwrap_or_default() },
+                                )
+                                .await;
+                            let _ = this.update(cx, |this, cx| {
+                                let more_by = &mut *this.list_measure.more_by.borrow_mut();
+                                if more_by.as_ref().is_some_and(|(asked, _)| *asked == artist) {
+                                    *more_by = Some((artist, albums));
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                        return None;
                     }
                 };
                 let others: Vec<_> = albums.into_iter().filter(|a| a.album != *album).collect();
