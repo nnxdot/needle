@@ -141,7 +141,7 @@ impl Source for Marker {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        tests::{FakeOpener, rig},
+        tests::{FakeOpener, item, rig},
         *,
     };
     use std::sync::atomic::Ordering::SeqCst;
@@ -206,5 +206,53 @@ mod tests {
                 r.until("decoder shutdown", |_| live() == 0);
             }
         }
+    }
+
+    #[test]
+    fn unchanged_catalogue_advance_can_reuse_its_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Library::open(dir.path()).unwrap();
+        let plugin = "session-catalogue";
+        crate::catalogue::describe_sources([crate::catalogue::ItemSource {
+            kind: crate::catalogue::SourceKind::Catalogue,
+            ..crate::catalogue::ItemSource::plain(plugin)
+        }]);
+        let mut song = item("same");
+        song.track.path = crate::sources::path_for(plugin, "same");
+        let mut q = Queue {
+            pending: vec![song].into(),
+            ..Default::default()
+        };
+        let saved = q.kept("session".into());
+        q.active = q.pending.pop_front();
+        assert!(!crate::shift_map::fill_shared(
+            &db,
+            &mut q.active.as_mut().unwrap().track
+        ));
+        assert_eq!(q.played_on(&saved), Some(1));
+        q.active.as_mut().unwrap().track.title = "Changed".into();
+        assert_eq!(q.played_on(&saved), None);
+    }
+    #[test]
+    fn restoring_duplicates_preserves_sharing_and_reasons() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Library::open(dir.path()).unwrap();
+        let mut entry = item("same");
+        entry.track.path = "/fixture/song".into();
+        db.upsert(&entry.track).unwrap();
+        let session = Session {
+            queue: vec![identity(&entry), ("same".into(), "second".into())],
+            cycle: vec![identity(&entry)],
+            ..Default::default()
+        };
+        let mut restored = session.resolve(&db);
+        assert_eq!(restored.items[1].reason, "second");
+        let row = &mut restored.items[0].track;
+        let copy = &restored.cycle[0].track;
+        assert!(std::ptr::eq::<Track>(&**row, &**copy));
+        assert!(!crate::shift_map::fill_shared(&db, row));
+        assert!(std::ptr::eq::<Track>(&**row, &**copy));
+        row.rating = 3;
+        assert_ne!(row.rating, copy.rating);
     }
 }

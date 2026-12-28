@@ -109,16 +109,16 @@ impl Session {
             // One unreadable row must not discard the rest of the saved queue.
             return self.resolve_with(|id| library.track(id).ok().flatten());
         };
-        let fetched: HashMap<String, Track> =
+        let mut fetched: HashMap<String, Track> =
             tracks.into_iter().map(|t| (t.id.clone(), t)).collect();
-        self.resolve_with(|id| fetched.get(id).cloned())
+        self.resolve_with(|id| fetched.remove(id))
     }
-    fn resolve_with(&self, lookup: impl Fn(&str) -> Option<Track>) -> Restored {
+    fn resolve_with(&self, mut lookup: impl FnMut(&str) -> Option<Track>) -> Restored {
         let kept: HashMap<&str, &Track> =
             self.catalogue.iter().map(|t| (t.id.as_str(), t)).collect();
         // The library's row when there is one (its ratings, its plays), with what the kept
         // item knew of its source put under it; else the kept catalogue item.
-        let restore = |id: &str| -> Option<Track> {
+        let mut restore = |id: &str| -> Option<Track> {
             let saved = kept.get(id);
             match lookup(id) {
                 Some(mut row) => {
@@ -133,10 +133,19 @@ impl Session {
                 None => saved.map(|t| (*t).clone()),
             }
         };
-        let find = |list: &mut dyn Iterator<Item = &(String, String)>| -> Vec<QueueItem> {
+        let mut resolved = HashMap::<String, Option<SharedTrack>>::new();
+        let mut find = |list: &mut dyn Iterator<Item = &(String, String)>| -> Vec<QueueItem> {
             list.filter_map(|(id, reason)| {
-                restore(id).filter(|t| !t.missing).map(|track| QueueItem {
-                    track: track.into(),
+                let track = match resolved.get(id) {
+                    Some(track) => track.clone(),
+                    None => {
+                        let track = restore(id).filter(|t| !t.missing).map(SharedTrack::from);
+                        resolved.insert(id.clone(), track.clone());
+                        track
+                    }
+                };
+                track.map(|track| QueueItem {
+                    track,
                     reason: reason.clone(),
                 })
             })
@@ -2593,14 +2602,14 @@ impl Worker {
                 self.before_replacement(&items);
                 // A song chosen anew, even the one playing, starts without the old loop.
                 self.loop_range = None;
-                let order = items.clone();
+                let order = self.queue.shuffle.then(|| items.clone());
                 let mut items = items;
                 if self.queue.shuffle {
                     shuffled(&mut items);
                 }
                 let items = self.queue.play_request(items);
                 self.play(items)?;
-                if self.queue.shuffle {
+                if let Some(order) = order {
                     self.queue.cycle = order.clone();
                     self.queue.order = order;
                 }
@@ -2646,11 +2655,15 @@ impl Worker {
                 }
             }
             Command::JumpTo(id, hint) => {
-                let upcoming = self.queue.upcoming();
-                let at = if upcoming.get(hint).is_some_and(|q| q.track.id == id) {
+                let at = if self
+                    .queue
+                    .waiting()
+                    .nth(hint)
+                    .is_some_and(|q| q.track.id == id)
+                {
                     Some(hint)
                 } else {
-                    upcoming.iter().position(|q| q.track.id == id)
+                    self.queue.waiting().position(|q| q.track.id == id)
                 };
                 let Some(index) = at else { bail!(NOT_UP_NEXT) };
                 self.jump(index)?;
@@ -2719,7 +2732,9 @@ impl Worker {
                     // would still show. The next one waits for Play instead, and shows now.
                     let next = match self.queue.next_held() {
                         Some(item) => vec![item],
-                        None if self.queue.tail().is_empty() => self.queue.after_end(),
+                        None if self.queue.pending.is_empty() && self.queue.staged.is_empty() => {
+                            self.queue.after_end()
+                        }
                         None => self.queue.tail(),
                     };
                     if !next.is_empty() {

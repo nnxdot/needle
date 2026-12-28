@@ -547,7 +547,7 @@ impl Worker {
             self.lyrics.filled = active;
             let library = self.library.clone();
             if let Some(item) = self.queue.active.as_mut()
-                && crate::shift_map::fill(&library, &mut item.track)
+                && crate::shift_map::fill_shared(&library, &mut item.track)
             {
                 self.queue.touch();
                 self.clock.dirty = true;

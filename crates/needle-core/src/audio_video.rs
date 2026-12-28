@@ -298,11 +298,18 @@ pub(super) fn take_still(item: &mut QueueItem) -> bool {
     let Some(still) = video::kept_still(&item.track) else {
         return false;
     };
-    let ids = item.track.catalogue.get_or_insert_with(Default::default);
-    if ids.picture == still {
+    if item
+        .track
+        .catalogue
+        .as_ref()
+        .is_some_and(|ids| ids.picture == still)
+    {
         return false;
     }
-    ids.picture = still;
+    item.track
+        .catalogue
+        .get_or_insert_with(Default::default)
+        .picture = still;
     true
 }
 
