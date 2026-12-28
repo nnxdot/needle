@@ -465,18 +465,23 @@ impl Dsf {
                 .get(c * self.block..c * self.block + valid)
                 .unwrap_or(&[]);
             let history = &mut self.history[c];
-            for (f, chunk) in bytes.chunks(DECIMATION_BYTES).enumerate().take(frames) {
-                for &b in chunk {
-                    // DSF stores bits LSB first; the table expects the oldest bit highest.
-                    history.remove(0);
-                    history.push(b.reverse_bits());
-                }
+            let used = bytes.len().min(frames * DECIMATION_BYTES);
+            let mut line = Vec::with_capacity(history.len() + used);
+            line.extend_from_slice(history);
+            // DSF stores bits LSB first; the table expects the oldest bit highest.
+            line.extend(bytes[..used].iter().map(|byte| byte.reverse_bits()));
+            let windows = line[DECIMATION_BYTES..]
+                .windows(history.len())
+                .step_by(DECIMATION_BYTES);
+            for (f, window) in windows.enumerate() {
                 let mut sum = 0.;
-                for (i, &byte) in history.iter().enumerate() {
-                    sum += self.table[i][byte as usize];
+                for (row, &byte) in self.table.iter().zip(window) {
+                    sum += row[byte as usize];
                 }
                 out[f * channels + c] = sum.clamp(-1., 1.);
             }
+            let newest = line.len() - history.len();
+            history.copy_from_slice(&line[newest..]);
         }
         self.pending
             .fill(out, (skip_frames * channels as u64) as usize);
