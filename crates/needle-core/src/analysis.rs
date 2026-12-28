@@ -2,7 +2,11 @@ use crate::{database::Library, model::Track};
 use anyhow::{Context, Result, bail};
 use rodio::Source;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Loudness {
@@ -13,6 +17,48 @@ pub struct Loudness {
 
 /// ReplayGain reference level used for track and album gain.
 pub const TARGET_LUFS: f64 = -18.0;
+
+/// Does `work` for every item, one thread for each core, and gives the answers in the items' order.
+fn in_parallel<Item: Sync, Answer: Send>(
+    items: &[Item],
+    work: impl Fn(&Item) -> Result<Answer> + Sync,
+) -> Result<Vec<Answer>> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get())
+        .min(items.len());
+    let next = AtomicUsize::new(0);
+    let mut answers: Vec<(usize, Result<Answer>)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = vec![];
+                    loop {
+                        let place = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(place) else {
+                            return done;
+                        };
+                        let answer = work(item);
+                        // One that fails fails them all, so no other is begun.
+                        if answer.is_err() {
+                            next.store(items.len(), Ordering::Relaxed);
+                        }
+                        done.push((place, answer));
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    answers.sort_by_key(|(place, _)| *place);
+    answers.into_iter().map(|(_, answer)| answer).collect()
+}
 
 fn meter(path: &Path) -> Result<ebur128::EbuR128> {
     meter_of(crate::audio_file::decode(path)?)
@@ -60,11 +106,19 @@ pub fn loudness(path: &Path) -> Result<Loudness> {
 }
 pub fn scan_loudness(library: &Library, id: &str) -> Result<Loudness> {
     let mut track = library.track(id)?.context("Track not found")?;
-    let meter = meter_of(crate::audio_file::decode_track(&track)?)?;
+    let (meter, identity) = std::thread::scope(|scope| {
+        let identity = scope.spawn(|| crate::scan::audio_identity(Path::new(track.audio_path())));
+        let meter = crate::audio_file::decode_track(&track).and_then(meter_of);
+        let identity = identity
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (meter, identity)
+    });
+    let meter = meter?;
     let result = summarize(meter.loudness_global()?, peak(&meter, meter.channels())?)?;
     track.replay_gain = Some(result.replay_gain_db);
     track.replay_peak = Some(result.true_peak);
-    track.analysis_audio_hash = Some(crate::scan::audio_identity(Path::new(track.audio_path()))?);
+    track.analysis_audio_hash = Some(identity?);
     library.upsert(&track)?;
     Ok(result)
 }
@@ -107,12 +161,11 @@ fn measure_album(paths: &[&Path]) -> Result<(Loudness, Vec<Option<Loudness>>)> {
     combine(meters)
 }
 fn measure_album_tracks(tracks: &[Track]) -> Result<(Loudness, Vec<Option<Loudness>>)> {
-    let mut meters = vec![];
-    for track in tracks {
+    let meters = in_parallel(tracks, |track| {
         let source = crate::audio_file::decode_track(track)
             .with_context(|| format!("Cannot measure {}", track.title))?;
-        meters.push(meter_of(source)?);
-    }
+        meter_of(source)
+    })?;
     combine(meters)
 }
 fn combine(meters: Vec<ebur128::EbuR128>) -> Result<(Loudness, Vec<Option<Loudness>>)> {
@@ -135,8 +188,12 @@ pub fn scan_album_loudness(library: &Library, track_id: &str) -> Result<AlbumLou
     let key = album_key(&track).context("Track has no album title")?;
     let ids: Vec<String> = {
         let db = library.connection()?;
+        // The index on album names finds the name itself, and names with spaces after or before it.
         let mut statement = db.prepare(
             "SELECT id FROM tracks WHERE trim(album) = ?1 COLLATE NOCASE AND missing = 0
+             AND (album COLLATE NOCASE = ?1
+               OR (album COLLATE NOCASE >= ?1 || ' ' AND album COLLATE NOCASE < ?1 || '!')
+               OR (album COLLATE NOCASE >= ' ' AND album COLLATE NOCASE < '!'))
              ORDER BY disc, track_number, path",
         )?;
         statement
@@ -152,6 +209,15 @@ pub fn scan_album_loudness(library: &Library, track_id: &str) -> Result<AlbumLou
         bail!("No playable tracks found for this album")
     }
     let (album, measured) = measure_album_tracks(&tracks)?;
+    // Songs split from one file by a CUE sheet share its identity, so each file is read once.
+    let mut files: Vec<String> = tracks
+        .iter()
+        .map(|track| track.audio_path().to_string())
+        .collect();
+    files.sort();
+    files.dedup();
+    let identities = in_parallel(&files, |file| crate::scan::audio_identity(Path::new(file)))?;
+    let identities: HashMap<String, String> = files.into_iter().zip(identities).collect();
     let mut result = AlbumLoudness {
         album: track.album.clone(),
         album_artist: match track.album_artist.as_str() {
@@ -164,8 +230,7 @@ pub fn scan_album_loudness(library: &Library, track_id: &str) -> Result<AlbumLou
         tracks: vec![],
     };
     for (track, loudness) in tracks.iter_mut().zip(measured) {
-        track.analysis_audio_hash =
-            Some(crate::scan::audio_identity(Path::new(track.audio_path()))?);
+        track.analysis_audio_hash = identities.get(track.audio_path()).cloned();
         track.album_replay_gain = Some(album.replay_gain_db);
         track.album_peak = Some(album.true_peak);
         if let Some(loudness) = &loudness {

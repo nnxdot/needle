@@ -895,8 +895,17 @@ fn replace_verified(
     let temporary = original.with_file_name(copy_name(original, copy_shape()));
     let operation = (|| -> Result<()> {
         prepare(&temporary)?;
-        let identity = audio_identity(original)?;
-        if identity != audio_identity(&temporary)? {
+        // Both files are decoded at once: neither needs anything from the other.
+        let (identity, copied) = std::thread::scope(|scope| {
+            let copied = scope.spawn(|| audio_identity(&temporary));
+            let identity = audio_identity(original);
+            let copied = copied
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (identity, copied)
+        });
+        let identity = identity?;
+        if identity != copied? {
             bail!("{mismatch}");
         }
         std::fs::OpenOptions::new()
@@ -1059,6 +1068,27 @@ pub fn write_tags_batch(
     ids: &[String],
     edit: &TagEdit,
     cancel: Arc<AtomicBool>,
+    progress: impl FnMut(BatchProgress),
+) -> Result<BatchReport> {
+    // Each song is checked on two threads, so half as many songs as cores are written at once.
+    let songs_at_once = std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get() / 2)
+        .clamp(1, 4);
+    write_tags_batch_on(songs_at_once, library, ids, edit, &cancel, progress)
+}
+
+/// What a thread of a batch tells: a song's path as it begins, then its place, path and outcome.
+enum BatchStep {
+    Began(String),
+    Ended(usize, String, Result<()>),
+}
+
+fn write_tags_batch_on(
+    songs_at_once: usize,
+    library: &Library,
+    ids: &[String],
+    edit: &TagEdit,
+    cancel: &AtomicBool,
     mut progress: impl FnMut(BatchProgress),
 ) -> Result<BatchReport> {
     if edit.is_empty() {
@@ -1075,34 +1105,65 @@ pub fn write_tags_batch(
         total: ids.len(),
         ..Default::default()
     };
-    for id in ids {
-        if cancel.load(Ordering::Relaxed) {
-            report.cancelled = true;
-            break;
+    let waiting = std::sync::Mutex::new(ids.iter().enumerate());
+    let (sender, steps) = crossbeam_channel::unbounded();
+    let mut ended = vec![];
+    std::thread::scope(|scope| {
+        for _ in 0..songs_at_once.min(ids.len()) {
+            let (waiting, sender) = (&waiting, sender.clone());
+            scope.spawn(move || {
+                loop {
+                    // Taken and told under one lock, so songs are told in the order asked for.
+                    let mut waiting = waiting.lock().unwrap_or_else(|e| e.into_inner());
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let Some((place, id)) = waiting.next() else {
+                        return;
+                    };
+                    let path = library
+                        .track(id)
+                        .ok()
+                        .flatten()
+                        .map(|track| track.path)
+                        .unwrap_or_default();
+                    let _ = sender.send(BatchStep::Began(path.clone()));
+                    drop(waiting);
+                    let outcome = write_tags_one(library, id, edit);
+                    let _ = sender.send(BatchStep::Ended(place, path, outcome));
+                }
+            });
         }
-        let path = library
-            .track(id)
-            .ok()
-            .flatten()
-            .map(|t| t.path)
-            .unwrap_or_default();
-        state.current = path.clone();
-        progress(state.clone());
-        match write_tags_one(library, id, edit) {
-            Ok(()) => {
-                report.saved.push(id.clone());
-                state.saved += 1;
-            }
-            Err(e) => {
-                report.failed.push(BatchFailure {
-                    id: id.clone(),
-                    path,
-                    error: format!("{e:#}"),
-                });
-                state.failed += 1;
+        drop(sender);
+        for step in steps {
+            match step {
+                BatchStep::Began(path) => {
+                    state.current = path;
+                    progress(state.clone());
+                }
+                BatchStep::Ended(place, path, outcome) => {
+                    match outcome {
+                        Ok(()) => state.saved += 1,
+                        Err(_) => state.failed += 1,
+                    }
+                    state.done += 1;
+                    ended.push((place, path, outcome));
+                }
             }
         }
-        state.done += 1;
+    });
+    report.cancelled = ended.len() < ids.len();
+    ended.sort_by_key(|(place, _, _)| *place);
+    for (place, path, outcome) in ended {
+        let id = ids[place].clone();
+        match outcome {
+            Ok(()) => report.saved.push(id),
+            Err(e) => report.failed.push(BatchFailure {
+                id,
+                path,
+                error: format!("{e:#}"),
+            }),
+        }
     }
     state.current.clear();
     progress(state);
@@ -1238,12 +1299,20 @@ fn audio_digest(path: &Path) -> Result<(u32, u16, u64, blake3::Hash)> {
         crate::audio_file::decode(path).context("Cannot verify audio before writing tags")?;
     let rate = decoder.sample_rate();
     let channels = decoder.channels();
+    /// Hashing sample by sample takes as long as decoding, so the hash gets whole blocks.
+    const BLOCK: usize = 65_536;
     let mut hasher = blake3::Hasher::new();
+    let mut block = Vec::with_capacity(BLOCK);
     let mut count = 0;
     for sample in decoder {
-        hasher.update(&sample.to_bits().to_le_bytes());
+        block.extend_from_slice(&sample.to_bits().to_le_bytes());
         count += 1;
+        if block.len() == BLOCK {
+            hasher.update(&block);
+            block.clear();
+        }
     }
+    hasher.update(&block);
     if count == 0 {
         bail!("Cannot verify an empty audio stream");
     }
@@ -1709,6 +1778,38 @@ mod tests {
             library.track(&tracks[0].id).unwrap().unwrap().title,
             "Written"
         );
+    }
+
+    #[test]
+    fn a_batch_on_several_threads_reports_like_one() {
+        let (_directory, library, tracks) = demo_library();
+        let mut ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
+        ids.insert(1, "no-such-track".into());
+        let edit = TagEdit {
+            album: Some("Side by side".into()),
+            ..Default::default()
+        };
+        let mut updates = vec![];
+        let report = write_tags_batch_on(
+            3,
+            &library,
+            &ids,
+            &edit,
+            &AtomicBool::new(false),
+            |update| updates.push(update),
+        )
+        .unwrap();
+        // Reported in the order asked for, whichever thread ended first.
+        assert_eq!(report.saved, [&ids[..1], &ids[2..]].concat());
+        assert_eq!(report.failed.len(), 1);
+        assert!(!report.cancelled);
+        let told: Vec<&str> = updates.iter().map(|update| &*update.current).collect();
+        let paths: Vec<&str> = tracks.iter().map(|track| &*track.path).collect();
+        assert_eq!(told, [&paths[..1], &[""], &paths[1..], &[""]].concat());
+        assert_eq!(updates.last().unwrap().done, ids.len());
+        for track in library.search("").unwrap() {
+            assert_eq!(track.album, "Side by side");
+        }
     }
 
     #[test]
