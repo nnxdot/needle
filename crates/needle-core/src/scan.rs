@@ -12,7 +12,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -379,11 +379,30 @@ fn known_files(library: &Library, root: &Path) -> Result<std::collections::HashM
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
-/// Whether a file is as the library has it, as [`read_track`] would find. Folders are looked
-/// through for a cover once each, not once for each song without one.
+/// A fresh cache per import, including folders without a picture. Only workers reading
+/// the same folder wait for each other's directory lookup.
+#[derive(Default)]
+struct FolderCovers {
+    folders: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<String>>>>>,
+}
+
+impl FolderCovers {
+    fn get(&self, folder: &Path) -> Option<String> {
+        let entry = self
+            .folders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(folder.to_path_buf())
+            .or_default()
+            .clone();
+        entry.get_or_init(|| folder_cover(folder)).clone()
+    }
+}
+
+/// Whether a file is as the library has it, as [`read_track`] would find.
 fn unchanged(
     known: &std::collections::HashMap<String, Known>,
-    covers: &std::sync::Mutex<std::collections::HashMap<PathBuf, bool>>,
+    covers: &FolderCovers,
     path: &Path,
 ) -> bool {
     let Some(file) = known.get(path.to_string_lossy().as_ref()) else {
@@ -405,14 +424,7 @@ fn unchanged(
     if file.modified != modified || file.size != metadata.len() as i64 {
         return false;
     }
-    if file.cover {
-        return true;
-    }
-    let folder = path.parent().unwrap_or(path).to_path_buf();
-    let mut covers = covers.lock().unwrap_or_else(|e| e.into_inner());
-    !*covers
-        .entry(folder)
-        .or_insert_with_key(|folder| folder_cover(folder).is_some())
+    file.cover || covers.get(path.parent().unwrap_or(path)).is_none()
 }
 
 /// A DSF file's tags: it keeps a plain ID3v2 tag at the offset its header points to.
@@ -455,7 +467,7 @@ fn import_files(
         .min(files.len());
     let (job_tx, job_rx) = crossbeam_channel::bounded::<PathBuf>(256);
     let (done_tx, done_rx) = crossbeam_channel::unbounded::<(PathBuf, Result<Option<Track>>)>();
-    let covers = std::sync::Mutex::new(std::collections::HashMap::new());
+    let covers = FolderCovers::default();
     let covers = &covers;
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -476,7 +488,7 @@ fn import_files(
                     // A file that trips up a tag reader is skipped, not the whole scan.
                     let result = match &db {
                         Ok(db) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            read_track(library, db, &path)
+                            read_track(library, db, &path, covers)
                         }))
                         .unwrap_or_else(|_| Err(anyhow::anyhow!("Could not read this file"))),
                         Err(e) => Err(anyhow::anyhow!("{e:#}")),
@@ -617,7 +629,12 @@ pub fn import_one(library: &Library, path: &Path) -> Result<bool> {
     {
         return Ok(false);
     }
-    match read_track(library, &*library.connection()?, path)? {
+    match read_track(
+        library,
+        &*library.connection()?,
+        path,
+        &FolderCovers::default(),
+    )? {
         Some(track) => {
             library.upsert(&track)?;
             Ok(true)
@@ -632,7 +649,12 @@ pub fn import_one(library: &Library, path: &Path) -> Result<bool> {
 pub const METADATA_VERSION: u32 = 4;
 
 /// Read a file's details; `None` when the library already has it as it is.
-fn read_track(library: &Library, db: &rusqlite::Connection, path: &Path) -> Result<Option<Track>> {
+fn read_track(
+    library: &Library,
+    db: &rusqlite::Connection,
+    path: &Path,
+    covers: &FolderCovers,
+) -> Result<Option<Track>> {
     let path = path.canonicalize()?;
     let path_string = path.to_string_lossy().to_string();
     let metadata = fs::metadata(&path)?;
@@ -650,7 +672,7 @@ fn read_track(library: &Library, db: &rusqlite::Connection, path: &Path) -> Resu
             && t.metadata_version == METADATA_VERSION
             // A song with no cover is read again once a cover image sits beside it: one added
             // since, or one Needle may only now see (Android asks for pictures separately).
-            && (t.artwork.is_some() || folder_cover(path.parent().unwrap_or(&path)).is_none())
+            && (t.artwork.is_some() || covers.get(path.parent().unwrap_or(&path)).is_none())
     }) {
         return Ok(None);
     }
@@ -838,7 +860,7 @@ fn read_track(library: &Library, db: &rusqlite::Connection, path: &Path) -> Resu
         track.bitrate = (rate as i64 * channels as i64) / 1000;
     }
     if track.artwork.is_none() {
-        track.artwork = folder_cover(path.parent().unwrap_or(&path));
+        track.artwork = covers.get(path.parent().unwrap_or(&path));
     }
     if let Some(previous) = &previous
         && let Some(identity) = &previous.analysis_audio_hash
@@ -1474,6 +1496,55 @@ fn has_sheet(folder: &Path) -> bool {
         .any(|entry| is_sheet(&entry.path()))
 }
 
+/// A later picture event starts a new lookup, including when a previously chosen
+/// picture disappeared. Update only folder art so the audio files need no rescan.
+fn refresh_folder_cover(library: &Library, folder: &Path) -> Result<()> {
+    let Ok(chosen) = read_folder_cover(folder) else {
+        // A vanished or unreadable directory is not evidence that the cover is gone.
+        return Ok(());
+    };
+    let mut db = library.connection()?;
+    let (first, after) =
+        crate::database::paths_inside(&folder.to_string_lossy(), std::path::MAIN_SEPARATOR);
+    let mut changed = Vec::new();
+    {
+        let mut stmt = db.prepare_cached(
+            "SELECT path,json_extract(data,'$.artwork') FROM tracks WHERE path>=? AND path<?",
+        )?;
+        let mut rows = stmt.query([first, after])?;
+        while let Some(row) = rows.next()? {
+            let path = row.get_ref(0)?.as_str()?;
+            if Path::new(path).parent() != Some(folder) {
+                continue;
+            }
+            let old = row.get_ref(1)?.as_str_or_null()?;
+            if old == chosen.as_deref()
+                || old.is_some_and(|p| {
+                    let picture = Path::new(p);
+                    picture.parent() != Some(folder) || !is_picture(picture)
+                })
+            {
+                continue;
+            }
+            changed.push((path.to_owned(), old.map(str::to_owned)));
+        }
+    }
+    if !changed.is_empty() {
+        let tx = db.transaction()?;
+        {
+            let mut save = tx.prepare_cached(
+                "UPDATE tracks SET data=json_set(data,'$.artwork',?1)
+                 WHERE path=?2 AND json_extract(data,'$.artwork') IS ?3",
+            )?;
+            for (path, old) in changed {
+                save.execute(rusqlite::params![chosen, path, old])?;
+            }
+        }
+        tx.commit()?;
+    }
+    Ok(())
+}
+
 /// Takes in only what changed: the songs named, the folders that came, and the songs that went.
 fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<()> {
     // Songs on a drive that was unplugged are not gone, so a folder that cannot be read is left.
@@ -1485,6 +1556,7 @@ fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<
         .collect();
     let inside = |path: &Path| roots.iter().any(|root| path.starts_with(root));
     let mut folders = BTreeSet::new();
+    let mut picture_folders = BTreeSet::new();
     let mut songs = BTreeSet::new();
     let mut gone = vec![];
     for (path, named) in changed {
@@ -1505,14 +1577,17 @@ fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<
             Ok(found) if found.is_file() => {
                 if is_song(&path) {
                     songs.insert(path);
-                } else if is_sheet(&path) || (named && is_picture(&path)) {
-                    // A sheet splits songs beside it, and a cover is for songs without one.
+                } else if is_sheet(&path) {
                     folders.insert(folder.to_path_buf());
+                } else if is_picture(&path) {
+                    picture_folders.insert(folder.to_path_buf());
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if is_sheet(&path) && inside(folder) {
                     folders.insert(folder.to_path_buf());
+                } else if is_picture(&path) && inside(folder) {
+                    picture_folders.insert(folder.to_path_buf());
                 }
                 gone.push(path);
             }
@@ -1547,6 +1622,14 @@ fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<
     for folder in &outermost {
         if let Err(error) = import_folder(library, folder, false, &cancel, &mut |_| {}) {
             crate::logfile::warn(format!("Reading {}: {error:#}", folder.display()));
+        }
+    }
+    for folder in picture_folders {
+        if let Err(error) = refresh_folder_cover(library, &folder) {
+            crate::logfile::warn(format!(
+                "Refreshing artwork in {}: {error:#}",
+                folder.display()
+            ));
         }
     }
     if songs.is_empty() && gone.is_empty() {
@@ -1758,6 +1841,37 @@ mod tests {
         let artwork = |name: &str| library.search(name).unwrap().remove(0).artwork;
         assert_eq!(artwork("a"), Some(cover.to_string_lossy().into_owned()));
         assert_eq!(artwork("b"), None);
+    }
+
+    #[test]
+    fn image_events_reselect_folder_art_and_preserve_embedded_art() {
+        let (_directory, root, library) = music(&["a.wav", "b.wav", "album/c.wav"]);
+        let song = |file: &str| {
+            library
+                .track_by_path(&root.join(file).to_string_lossy())
+                .unwrap()
+                .unwrap()
+        };
+        let embedded = library.directory.join("artwork").join("embedded.img");
+        let mut b = song("b.wav");
+        b.artwork = Some(embedded.to_string_lossy().into_owned());
+        library.upsert(&b).unwrap();
+        let front = root.join("front.png");
+        let cover = root.join("cover.jpg");
+        fs::write(&front, b"front").unwrap();
+        report(&library, &[(front.clone(), false)]);
+        assert_eq!(song("a.wav").artwork.as_deref(), front.to_str());
+        fs::write(&cover, b"cover").unwrap();
+        report(&library, &[(cover.clone(), true)]);
+        assert_eq!(song("a.wav").artwork.as_deref(), cover.to_str());
+        fs::remove_file(&cover).unwrap();
+        report(&library, &[(cover, true)]);
+        assert_eq!(song("a.wav").artwork.as_deref(), front.to_str());
+        fs::remove_file(&front).unwrap();
+        report(&library, &[(front, true)]);
+        assert_eq!(song("a.wav").artwork, None);
+        assert_eq!(song("b.wav").artwork.as_deref(), embedded.to_str());
+        assert_eq!(song("album/c.wav").artwork, None);
     }
 
     #[test]
@@ -2478,8 +2592,11 @@ mod tests {
 /// A cover image kept beside the audio files: cover, folder, front, or album art, in any case,
 /// as JPEG, PNG or WebP. A folder with exactly one image uses that image.
 pub fn folder_cover(folder: &Path) -> Option<String> {
-    let images: Vec<PathBuf> = fs::read_dir(folder)
-        .ok()?
+    read_folder_cover(folder).ok().flatten()
+}
+
+fn read_folder_cover(folder: &Path) -> std::io::Result<Option<String>> {
+    let images: Vec<PathBuf> = fs::read_dir(folder)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
             p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -2505,18 +2622,64 @@ pub fn folder_cover(folder: &Path) -> Option<String> {
                     || (*name == "albumart" && stem.starts_with("albumart"))
             })
     };
-    images
+    Ok(images
         .iter()
         .filter_map(|p| rank(p).map(|r| (r, p)))
         .min_by_key(|(r, _)| *r)
         .map(|(_, p)| p.clone())
         .or_else(|| (images.len() == 1).then(|| images[0].clone()))
-        .map(|p| p.to_string_lossy().into())
+        .map(|p| p.to_string_lossy().into()))
 }
 
 #[cfg(test)]
 mod cover_tests {
     use super::folder_cover;
+
+    #[test]
+    #[ignore = "timing probe, run on the host with --ignored --nocapture"]
+    fn review_folder_cover_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..1_000 {
+            std::fs::write(dir.path().join(format!("{i}.flac")), []).unwrap();
+        }
+        for cached in [false, true] {
+            let mut times = Vec::new();
+            for round in 0..4 {
+                let covers = super::FolderCovers::default();
+                let start = std::time::Instant::now();
+                for _ in 0..1_000 {
+                    let art = if cached {
+                        covers.get(dir.path())
+                    } else {
+                        folder_cover(dir.path())
+                    };
+                    assert!(art.is_none());
+                }
+                if round > 0 {
+                    times.push(start.elapsed());
+                }
+            }
+            times.sort_unstable();
+            println!(
+                "1,000 folder cover lookups, cached={cached}, median {:?}",
+                times[1]
+            );
+        }
+    }
+
+    #[test]
+    fn a_cached_absence_expires_with_the_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let covers = super::FolderCovers::default();
+        assert_eq!(covers.get(dir.path()), None);
+        std::fs::write(dir.path().join("cover.jpg"), b"x").unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| assert_eq!(covers.get(dir.path()), None));
+            }
+        });
+        assert!(super::FolderCovers::default().get(dir.path()).is_some());
+    }
 
     #[test]
     fn finds_named_and_lone_covers() {
