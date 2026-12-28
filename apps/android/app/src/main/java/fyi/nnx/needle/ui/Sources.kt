@@ -15,6 +15,9 @@ import fyi.nnx.needle.core.CatalogueSong
 import fyi.nnx.needle.core.CatalogueSource
 import fyi.nnx.needle.core.Song
 import fyi.nnx.needle.core.SongSource
+import fyi.nnx.needle.core.SourceSongRow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -424,7 +427,7 @@ class SourceIndex(
         val Empty = SourceIndex()
 
         /** Built from the library's streamed songs (each with its source). */
-        fun of(songs: List<Song>): SourceIndex {
+        fun of(songs: List<SourceSongRow>): SourceIndex {
             val albums = HashMap<Pair<String, String>, Pair<SongSource?, Int>>()
             val artists = HashMap<String, Pair<SongSource?, Int>>()
             val libraryIds = HashMap<String, String>()
@@ -437,11 +440,11 @@ class SourceIndex(
                 }
             }
             songs.forEach { s ->
-                val source = s.source ?: return@forEach
-                if (s.sourceItemId.isNotEmpty() && !s.isSourceRow() && (source.kind == "catalogue" || source.kind == "built_in")) {
+                val source = s.source
+                if (s.sourceItemId.isNotEmpty() && !s.id.startsWith(SourceRowPrefix) && (source.kind == "catalogue" || source.kind == "built_in")) {
                     libraryIds[source.id + ":" + s.sourceItemId] = s.id
                 }
-                add(albums, s.album.lowercase() to s.artist.lowercase(), source)
+                add(albums, s.album.lowercase() to s.albumArtist.lowercase(), source)
                 add(artists, s.artist.lowercase(), source)
             }
             return SourceIndex(albums, artists, libraryIds)
@@ -449,26 +452,21 @@ class SourceIndex(
     }
 }
 
-/** The index now, read again (at most every 3 s) when the library changes. */
+/** One cursor supplies both the tile marks and saved catalogue ids. */
 object SourceMarks {
     val index = MutableStateFlow(SourceIndex.Empty)
-    @Volatile private var readAt = 0L
+    private val lock = Mutex()
+    private var revision: ULong? = null
 
     fun read(force: Boolean = false) {
-        val now = android.os.SystemClock.uptimeMillis()
-        if (!force && now - readAt < 3000 && index.value !== SourceIndex.Empty) return
-        readAt = now
         NeedleApp.instance.scope.launch(Dispatchers.IO) {
-            val all = ArrayList<Song>()
-            runCatching {
-                while (all.size < 200_000) {
-                    val page = NeedleApp.instance.core.searchSongsPage("path starts with \"source://\"", all.size.toUInt(), 1000u)
-                    all += page
-                    if (page.size < 1000) break
-                }
+            lock.withLock {
+                val current = runCatching { core.sourceRevision() }.getOrNull() ?: return@withLock
+                if (!force && current == revision) return@withLock
+                val rows = runCatching { core.sourceRows() }.getOrNull() ?: return@withLock
+                index.value = SourceIndex.of(rows)
+                revision = current
             }
-            val latest = SourceIndex.of(all)
-            if (now == readAt) index.value = latest
         }
     }
 }

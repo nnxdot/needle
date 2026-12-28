@@ -300,6 +300,11 @@ fn songs_carry_their_source_ids() {
         ("ar1", "al1")
     );
     assert_eq!(song.source_item_id, "i2");
+    let projected = needle.source_rows().unwrap().remove(0);
+    assert_eq!(projected.id, song.id);
+    assert_eq!(projected.source_item_id, song.source_item_id);
+    assert_eq!(projected.artist, song.artist);
+    assert_eq!(projected.source.id, fake.id);
     // A music video: its own id (as `catalogue_radio` takes it), its artist, no album.
     let video = core::video_track(&CatalogueVideo {
         source: tag("bridge-ids-test"),

@@ -29,6 +29,7 @@ mod core2;
 mod discord;
 mod ios;
 mod listening;
+mod lists;
 #[cfg(feature = "desktop")]
 mod mac;
 #[cfg(feature = "desktop")]

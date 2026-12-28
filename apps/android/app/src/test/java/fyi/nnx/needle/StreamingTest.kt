@@ -448,7 +448,15 @@ class StreamingTest {
     @Test fun cachedRecommendationsUseTheSavedSongFromTheSameSource() {
         val pick = song(lantern, "Shore")
         val saved = pick.copy(libraryId = "saved-one").asSong()
-        val index = SourceIndex.of(listOf(saved))
+        val projected = fyi.nnx.needle.core.SourceSongRow(
+            saved.id, saved.sourceItemId, saved.artist, saved.album, "Album artist", requireNotNull(saved.source),
+        )
+        val index = SourceIndex.of(listOf(projected))
+        assertEquals(lantern.id, index.album(saved.album, "Album artist", 1)?.id)
+        assertNull(index.album(saved.album, "Album artist", 2))
+        val mixed = SourceIndex.of(listOf(projected, projected.copy(id = "other", source = am)))
+        assertNull(mixed.album(saved.album, "Album artist", 2))
+        assertNull(mixed.artist(saved.artist, 2))
         assertEquals(saved.id, index.resolve(pick).libraryId)
         assertNull(index.resolve(song(am, "Shore")).libraryId)
         assertNull(SourceIndex.Empty.resolve(pick).libraryId)
