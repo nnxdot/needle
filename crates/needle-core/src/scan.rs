@@ -1651,22 +1651,19 @@ fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<
             _ => {}
         }
     }
-    // A CUE sheet beside a song or above it may split it: then the sheet's folder is read whole.
-    let mut sheets: HashMap<PathBuf, bool> = HashMap::new();
-    songs.retain(|song: &PathBuf| {
-        let split = song
-            .ancestors()
-            .skip(1)
-            .take(2)
-            .filter(|folder| inside(folder))
-            .find(|folder| {
-                *sheets
-                    .entry(folder.to_path_buf())
-                    .or_insert_with(|| has_sheet(folder))
-            });
-        folders.extend(split.map(Path::to_path_buf));
-        split.is_none()
-    });
+    // Split tracks are filed under their sheet, so losing the audio also needs a sheet
+    // scan. Check up to the watched root: a nearer sheet may belong to another recording.
+    let mut checked = HashSet::new();
+    for song in songs.iter().chain(gone.iter().filter(|path| is_song(path))) {
+        for folder in song.ancestors().skip(1) {
+            if !inside(folder) || !checked.insert(folder) {
+                break; // A previous visit also checked all the parents.
+            }
+            if has_sheet(folder) {
+                folders.insert(folder.to_path_buf());
+            }
+        }
+    }
     // A folder inside another one of these is read with it, and so is a song.
     let mut outermost: Vec<PathBuf> = vec![];
     for folder in folders {
@@ -1868,17 +1865,25 @@ mod tests {
         assert_eq!(names(&library, ""), ["a", "b"]);
     }
 
+    fn write_sheet(sheet: &Path, recording: &str) {
+        fs::write(
+            sheet,
+            format!(
+                "FILE \"{recording}\" WAVE\n\
+                 TRACK 01 AUDIO\n  TITLE \"First\"\n  INDEX 01 00:00:00\n\
+                 TRACK 02 AUDIO\n  TITLE \"Second\"\n  INDEX 01 00:00:04\n"
+            ),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn a_change_beside_a_cue_sheet_keeps_the_album_split() {
         let (_directory, root, library) = music(&["other.wav"]);
         let audio = root.join("live/show.wav");
         let sheet = root.join("live/show.cue");
         write_song(&audio, 30);
-        fs::write(
-            &sheet,
-            "FILE \"show.wav\" WAVE\n TRACK 01 AUDIO\n  TITLE \"First\"\n  INDEX 01 00:00:00\n TRACK 02 AUDIO\n  TITLE \"Second\"\n  INDEX 01 00:00:04\n",
-        )
-        .unwrap();
+        write_sheet(&sheet, "show.wav");
         report(&library, &[(sheet.clone(), true)]);
         assert_eq!(names(&library, ""), ["First", "Second", "other"]);
         report(&library, &[(audio.clone(), false)]);
@@ -1887,6 +1892,39 @@ mod tests {
         fs::remove_file(&sheet).unwrap();
         report(&library, &[(sheet, true)]);
         assert_eq!(names(&library, ""), ["other", "show"]);
+    }
+
+    fn cue_album(recording: &str) -> (tempfile::TempDir, PathBuf, Library) {
+        let (directory, root, library) = music(&[]);
+        write_song(&root.join(recording), 30);
+        write_sheet(&root.join("show.cue"), recording);
+        import(&library, &root, Default::default(), |_| {}).unwrap();
+        assert_eq!(names(&library, ""), ["First", "Second"]);
+        (directory, root, library)
+    }
+
+    #[test]
+    fn deleting_cue_audio_retires_the_split_tracks() {
+        let (_directory, root, library) = cue_album("show.wav");
+        let audio = root.join("show.wav");
+        fs::remove_file(&audio).unwrap();
+        report(&library, &[(audio, true)]);
+        let watched = names(&library, "");
+        assert!(watched.is_empty(), "{watched:?}");
+        import(&library, &root, Default::default(), |_| {}).unwrap();
+        assert_eq!(names(&library, ""), watched);
+    }
+
+    #[test]
+    fn rewriting_nested_cue_audio_keeps_only_the_split_tracks() {
+        let (_directory, root, library) = cue_album("live/audio/show.wav");
+        let audio = root.join("live/audio/show.wav");
+        write_song(&audio, 31);
+        report(&library, &[(audio, false)]);
+        let watched = names(&library, "");
+        assert_eq!(watched, ["First", "Second"]);
+        import(&library, &root, Default::default(), |_| {}).unwrap();
+        assert_eq!(names(&library, ""), watched);
     }
 
     #[test]
