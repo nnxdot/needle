@@ -94,6 +94,17 @@ pub struct Song {
 }
 
 impl Song {
+    /// Covers arriving through a library sync and a playlist share a download.
+    /// IDs from different sources may look identical in a delayed batch.
+    pub(crate) fn cover_key(&self, plugin: &str) -> String {
+        let key = if self.cover_id.is_empty() {
+            &self.cover
+        } else {
+            &self.cover_id
+        };
+        format!("{plugin}\0{key}")
+    }
+
     /// Read a song from a plugin's map. Numbers may come as numbers or as text.
     pub fn from_value(value: &Value) -> Option<Self> {
         let text = |key: &str| match &value[key] {
@@ -303,11 +314,7 @@ pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -
             crate::media::forget_server_moving_cover(library, &track);
         }
         if (full || track.artwork.is_none()) && !song.cover.is_empty() {
-            let key = if song.cover_id.is_empty() {
-                song.cover.clone()
-            } else {
-                song.cover_id.clone()
-            };
+            let key = song.cover_key(plugin);
             synced
                 .covers
                 .push((track.id.clone(), song.cover.clone(), key));
@@ -416,7 +423,7 @@ pub fn fetch_covers(
     let told = Mutex::new(Instant::now());
     std::thread::scope(|scope| {
         // Servers make each small cover on request, so several at once hide the wait.
-        for _ in 0..12 {
+        for _ in 0..count.min(12) {
             scope.spawn(|| {
                 loop {
                     let Some((link, tracks)) = jobs.lock().unwrap_or_else(|e| e.into_inner()).pop()

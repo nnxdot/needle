@@ -2218,11 +2218,11 @@ fn read_waiting(
                 }
             }
             wake_readers();
-            if let Ok(report) = &result {
+            if let Ok(mut report) = result {
                 let told = actions.clone();
                 crate::cover_line::add(
                     &library,
-                    report.covers.clone(),
+                    std::mem::take(&mut report.covers),
                     listener,
                     Arc::new(move || told(HostAction::LibraryChanged)),
                 );
@@ -2311,7 +2311,7 @@ fn sync_playlists(
             }
         }
         match result {
-            Ok(report) => {
+            Ok(mut report) => {
                 for note in &report.notes {
                     notify(note.clone());
                 }
@@ -2332,7 +2332,7 @@ fn sync_playlists(
                     let told = actions.clone();
                     crate::cover_line::add(
                         &library,
-                        report.covers.clone(),
+                        std::mem::take(&mut report.covers),
                         false,
                         Arc::new(move || told(HostAction::LibraryChanged)),
                     );
