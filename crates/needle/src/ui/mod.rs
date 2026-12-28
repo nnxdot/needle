@@ -1481,12 +1481,7 @@ impl AppView {
             let sender = sender.clone();
             artist_photos::PhotoLoader::start(
                 move |name| artist_photos::tile_photo(&fast, name),
-                move |name| {
-                    needle_core::media::artist_image(&slow, name, false)
-                        .ok()
-                        .flatten()
-                        .map(|p| p.to_string_lossy().into())
-                },
+                artist_photos::folder_reader(slow),
                 move |answers| {
                     let _ = sender.send(Event::ArtistImages(answers));
                 },

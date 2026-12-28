@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -241,11 +242,20 @@ fn plain(name: &str) -> String {
 /// (Music/Artist/Album/song.flac), when it is named after them, or any folder above their
 /// albums that holds an `artist.*` picture. Looked for again each day.
 pub fn folder_picture(library: &Library, name: &str, kind: ArtistPicture) -> Option<PathBuf> {
+    folder_picture_with(library, name, kind, || find_in_folders(library, name, kind))
+}
+
+fn folder_picture_with(
+    library: &Library,
+    name: &str,
+    kind: ArtistPicture,
+    find: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
     let key = format!("artist-folder:{}:{}", kind.extension(), name.to_lowercase());
     if let Ok(Some(found)) = cached::<Option<String>>(library, &key) {
         return found.map(PathBuf::from).filter(|p| p.is_file());
     }
-    let found = find_in_folders(library, name, kind);
+    let found = find();
     let _ = remember(
         library,
         &key,
@@ -267,23 +277,24 @@ pub struct SavedPhoto {
 /// See [`SavedPhoto`]. A chosen photo, then a folder picture found earlier (the day's answer
 /// of [`folder_picture`]), then the one fetched online and kept.
 pub fn saved_photo(library: &Library, name: &str) -> SavedPhoto {
+    saved_picture(library, name, ArtistPicture::Photo)
+}
+
+/// Read a tile's picture without starting a folder search on the fast path.
+pub fn saved_picture(library: &Library, name: &str, kind: ArtistPicture) -> SavedPhoto {
     if name.trim().is_empty() {
         return SavedPhoto {
             path: None,
             folder_unknown: false,
         };
     }
-    if let Some(own) = own_picture(library, name, ArtistPicture::Photo) {
+    if let Some(own) = own_picture(library, name, kind) {
         return SavedPhoto {
             path: Some(own),
             folder_unknown: false,
         };
     }
-    let key = format!(
-        "artist-folder:{}:{}",
-        ArtistPicture::Photo.extension(),
-        name.to_lowercase()
-    );
+    let key = format!("artist-folder:{}:{}", kind.extension(), name.to_lowercase());
     let folder = cached::<Option<String>>(library, &key).ok().flatten();
     if let Some(Some(found)) = &folder {
         let found = PathBuf::from(found);
@@ -294,10 +305,39 @@ pub fn saved_photo(library: &Library, name: &str) -> SavedPhoto {
             };
         }
     }
-    let kept = kept_file(library, name, ArtistPicture::Photo);
+    let kept = kept_file(library, name, kind);
     SavedPhoto {
         path: kept.is_file().then_some(kept),
         folder_unknown: folder.is_none(),
+    }
+}
+
+/// One snapshot for a grid or a background sweep. Only paths are held between
+/// artists, so the database connection is free while the disk is searched.
+pub struct ArtistFolders {
+    candidates: HashMap<String, Vec<PathBuf>>,
+}
+
+impl ArtistFolders {
+    pub fn read(library: &Library) -> Result<Self> {
+        let mut candidates = HashMap::new();
+        let mut counts = HashMap::<String, usize>::new();
+        library.visit_artist_paths(|name, path| {
+            let key = name.to_ascii_lowercase();
+            let count = counts.entry(key.clone()).or_default();
+            if *count < 200 {
+                *count += 1;
+                add_folders(candidates.entry(key).or_default(), path);
+            }
+        })?;
+        Ok(Self { candidates })
+    }
+
+    /// Use the same daily cache as a single-artist lookup.
+    pub fn picture(&self, library: &Library, name: &str, kind: ArtistPicture) -> Option<PathBuf> {
+        folder_picture_with(library, name, kind, || {
+            find_picture(self.candidates.get(&name.to_ascii_lowercase())?, name, kind)
+        })
     }
 }
 
@@ -322,19 +362,27 @@ fn find_in_folders(library: &Library, name: &str, kind: ArtistPicture) -> Option
         let Ok(path) = stmt.query_row([&song.id], |r| r.get::<_, String>(0)) else {
             continue;
         };
-        if path.starts_with(crate::sources::SCHEME) {
-            continue;
-        }
-        let file = PathBuf::from(path.split('#').next().unwrap_or(&path));
-        // The album's folder, then the one above it.
-        for folder in file.ancestors().skip(1).take(2) {
-            if !folders.iter().any(|f| f == folder) {
-                folders.push(folder.to_path_buf());
-            }
+        add_folders(&mut folders, &path);
+    }
+    find_picture(&folders, name, kind)
+}
+
+fn add_folders(folders: &mut Vec<PathBuf>, path: &str) {
+    if path.starts_with(crate::sources::SCHEME) {
+        return;
+    }
+    let file = Path::new(path.split('#').next().unwrap_or(path));
+    // The album's folder, then the one above it.
+    for folder in file.ancestors().skip(1).take(2) {
+        if !folders.iter().any(|f| f == folder) {
+            folders.push(folder.to_path_buf());
         }
     }
+}
+
+fn find_picture(folders: &[PathBuf], name: &str, kind: ArtistPicture) -> Option<PathBuf> {
     let wanted = plain(name);
-    for folder in &folders {
+    for folder in folders {
         let named = folder
             .file_name()
             .is_some_and(|f| plain(&f.to_string_lossy()) == wanted);
@@ -454,7 +502,8 @@ impl Drop for PictureSweep {
 fn sweep(library: Library, state: Arc<SweepState>) {
     // Let the app start before the first look.
     std::thread::park_timeout(Duration::from_secs(30));
-    let mut names: Vec<String> = vec![];
+    let mut waiting = VecDeque::new();
+    let mut folders = None;
     let mut listed = Instant::now() - Duration::from_secs(3600);
     while !state.stop.load(Ordering::SeqCst) {
         // On a metered network the search waits (Settings › Fewer lookups on metered
@@ -470,33 +519,49 @@ fn sweep(library: Library, state: Arc<SweepState>) {
             continue;
         }
         // The list of artists, again every ten minutes (the library changes).
-        if listed.elapsed() > Duration::from_secs(600) || names.is_empty() {
-            names = library
+        if listed.elapsed() > Duration::from_secs(600) {
+            let names: Vec<String> = library
                 .artists("")
                 .map(|a| a.into_iter().map(|a| a.name).collect())
                 .unwrap_or_default();
+            let total = names.len();
+            waiting = names
+                .into_iter()
+                .filter(|n| {
+                    cached::<bool>(&library, &sweep_key(n))
+                        .ok()
+                        .flatten()
+                        .is_none()
+                })
+                .collect();
+            state.total.store(total, Ordering::Relaxed);
+            state.done.store(total - waiting.len(), Ordering::Relaxed);
+            folders = if waiting.len() > 1 {
+                ArtistFolders::read(&library).ok()
+            } else {
+                None
+            };
             listed = Instant::now();
         }
-        let waiting: Vec<&String> = names
-            .iter()
-            .filter(|n| {
-                cached::<bool>(&library, &sweep_key(n))
-                    .ok()
-                    .flatten()
-                    .is_none()
-            })
-            .collect();
-        state.total.store(names.len(), Ordering::Relaxed);
-        state
-            .done
-            .store(names.len() - waiting.len(), Ordering::Relaxed);
-        let Some(name) = waiting.first().map(|n| n.to_string()) else {
+        let Some(name) = waiting.pop_front() else {
+            folders = None;
             state.hurry.store(false, Ordering::SeqCst);
             // All done: look again in an hour for new artists and month-old answers.
             std::thread::park_timeout(Duration::from_secs(3600));
             listed = Instant::now() - Duration::from_secs(3600);
             continue;
         };
+        if let Some(folders) = &folders {
+            for kind in [
+                ArtistPicture::Photo,
+                ArtistPicture::Logo,
+                ArtistPicture::Banner,
+            ] {
+                if own_picture(&library, &name, kind).is_none() {
+                    folders.picture(&library, &name, kind);
+                }
+            }
+        }
         let mut failed = false;
         for result in [
             artist_image(&library, &name, true).map(|_| ()),
@@ -555,6 +620,65 @@ mod tests {
             choices_in(&data, ArtistPicture::Logo)[0].preview,
             "https://assets.fanart.tv/preview/music/x/hdmusiclogo/b.png"
         );
+    }
+
+    #[test]
+    fn folder_sweep_matches_single_lookups_and_caps_songs_before_skipping_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("db")).unwrap();
+        let folder = dir.path().join("album");
+        std::fs::create_dir(&folder).unwrap();
+        let picture = folder.join("artist.jpg");
+        std::fs::write(&picture, b"x").unwrap();
+        let track = |id: &str, artist: &str, album_artist: &str| crate::model::Track {
+            id: id.into(),
+            artist: artist.into(),
+            album_artist: album_artist.into(),
+            path: folder.join(format!("{id}.flac")).to_string_lossy().into(),
+            ..Default::default()
+        };
+        library
+            .upsert(&track("a", "One feat. Guest", "Album Artist"))
+            .unwrap();
+        library.upsert(&track("b", "Red & Blue", "")).unwrap();
+        library
+            .set_artist_credit_choice("Red & Blue", Some(crate::artists::CreditChoice::Separate))
+            .unwrap();
+        let mut exact = track("c", "Uncredited", "");
+        exact.artists = vec![crate::model::ArtistCredit {
+            name: "Listed".into(),
+            ..Default::default()
+        }];
+        library.upsert(&exact).unwrap();
+        for i in 0..200 {
+            let mut stream = track(&format!("stream{i}"), "Many", "");
+            stream.path = format!("source://music/{i}");
+            library.upsert(&stream).unwrap();
+        }
+        library.upsert(&track("z", "Many", "")).unwrap();
+        let folders = ArtistFolders::read(&library).unwrap();
+        for name in [
+            "One",
+            "Guest",
+            "Album Artist",
+            "Red & Blue",
+            "Red",
+            "Uncredited",
+            "Listed",
+            "Many",
+        ] {
+            let single = find_in_folders(&library, name, ArtistPicture::Photo);
+            assert_eq!(
+                single,
+                matches!(name, "One" | "Album Artist").then(|| picture.clone()),
+                "{name}"
+            );
+            assert_eq!(
+                folders.picture(&library, name, ArtistPicture::Photo),
+                single,
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -40,7 +40,7 @@ impl PhotoLoader {
     /// in); `slow` looks in the folders too; `send` takes each group of answers.
     pub fn start(
         fast: impl Fn(&str) -> (Option<String>, bool) + Send + 'static,
-        slow: impl Fn(&str) -> Option<String> + Send + 'static,
+        slow: impl FnMut(&str, bool) -> Option<String> + Send + 'static,
         send: impl Fn(Answers) + Send + 'static,
     ) -> Self {
         let shared: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
@@ -90,14 +90,14 @@ impl Drop for PhotoLoader {
 fn run(
     shared: &(Mutex<Queue>, Condvar),
     fast: impl Fn(&str) -> (Option<String>, bool),
-    slow: impl Fn(&str) -> Option<String>,
+    mut slow: impl FnMut(&str, bool) -> Option<String>,
     send: impl Fn(Answers),
 ) {
     let (queue, wake) = shared;
     let mut answers: Answers = vec![];
     let mut first = Instant::now();
     loop {
-        let (name, urgent, folders) = {
+        let (name, urgent, folders, more) = {
             let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if queue.stop {
@@ -110,30 +110,31 @@ fn run(
                 queue = wake.wait(queue).unwrap_or_else(|e| e.into_inner());
             }
             if let Some(name) = queue.urgent.pop_front() {
-                (name, true, false)
+                (name, true, false, false)
             } else if let Some(name) = queue.later.pop_front() {
-                (name, false, false)
+                (name, false, false, false)
             } else {
-                (queue.folders.pop_front().unwrap_or_default(), false, true)
+                (
+                    queue.folders.pop_front().unwrap_or_default(),
+                    false,
+                    true,
+                    !queue.folders.is_empty(),
+                )
             }
         };
         if answers.is_empty() {
             first = Instant::now();
         }
-        let path = if folders {
-            slow(&name)
+        let (path, folder_unknown) = if folders {
+            (slow(&name, more), false)
         } else {
-            let (path, folder_unknown) = fast(&name);
-            if folder_unknown {
-                let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
-                queue.folders.push_back(name.clone());
-                queue.queued.insert(name.clone());
-            }
-            path
+            fast(&name)
         };
         let (done, urgent_left) = {
             let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
-            if !queue.folders.contains(&name) {
+            if folder_unknown {
+                queue.folders.push_back(name.clone());
+            } else {
                 queue.queued.remove(&name);
             }
             (
@@ -177,6 +178,32 @@ pub fn take_answers(
 /// The most a square cut of a wide picture keeps (the tiles' copies are made from it).
 const CUT: u32 = 1024;
 
+/// Build one folder map for the pending artists, then drop it as the queue empties.
+pub fn folder_reader(
+    library: needle_core::database::Library,
+) -> impl FnMut(&str, bool) -> Option<String> {
+    use needle_core::media::pictures::{self, ArtistFolders, ArtistPicture};
+    let mut folders = None;
+    move |name, more| {
+        if more && folders.is_none() {
+            folders = ArtistFolders::read(&library).ok();
+        }
+        let lookup = |kind| match &folders {
+            Some(folders) => folders.picture(&library, name, kind),
+            None => pictures::folder_picture(&library, name, kind),
+        };
+        if lookup(ArtistPicture::Photo).is_some()
+            || pictures::saved_photo(&library, name).path.is_some()
+        {
+            lookup(ArtistPicture::Banner);
+        }
+        if !more {
+            folders = None;
+        }
+        tile_photo(&library, name).0
+    }
+}
+
 /// The picture for an artist's round tiles, from what is kept (nothing is downloaded): the
 /// listener's own photo; else the listener's own wide picture, cut square; else the larger of
 /// the kept wide picture (the one their page shows, cut square) and the kept photo, by their
@@ -208,13 +235,14 @@ pub fn tile_photo(library: &needle_core::database::Library, name: &str) -> (Opti
     };
     let photo_side = short(&photo).unwrap_or(0);
     // The wide picture their page shows, when one is kept and at least as large.
-    let wide = needle_core::media::artist_banner(library, name, false)
-        .ok()
-        .flatten()
+    let banner = pictures::saved_picture(library, name, ArtistPicture::Banner);
+    let folder_unknown = saved.folder_unknown || banner.folder_unknown;
+    let wide = banner
+        .path
         .filter(|w| short(w).is_some_and(|side| side >= photo_side));
     match wide.and_then(|w| square_cut(library, &w)) {
-        Some(cut) => (text(cut), saved.folder_unknown),
-        None => (text(photo), saved.folder_unknown),
+        Some(cut) => (text(cut), folder_unknown),
+        None => (text(photo), folder_unknown),
     }
 }
 
@@ -296,7 +324,7 @@ mod tests {
                     let n: usize = name[1..].parse().unwrap();
                     (Some(format!("{name}.img")), n.is_multiple_of(3))
                 },
-                move |name| {
+                move |name, _| {
                     slow_order.lock().unwrap().push(format!("folders {name}"));
                     Some(format!("{name}/artist.jpg"))
                 },
