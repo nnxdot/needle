@@ -3812,12 +3812,12 @@ impl AppView {
         // `Library::save_playlist_changes`).
         let opened = playlist.clone();
         // A song is in a playlist once.
-        let mut new: Vec<String> = vec![];
-        for track in tracks {
-            if !playlist.track_ids.contains(&track.id) && !new.contains(&track.id) {
-                new.push(track.id);
-            }
-        }
+        let mut held: HashSet<String> = playlist.track_ids.iter().cloned().collect();
+        let new: Vec<String> = tracks
+            .into_iter()
+            .map(|track| track.id)
+            .filter(|id| held.insert(id.clone()))
+            .collect();
         if new.is_empty() {
             self.notify(format!("Already in “{}”.", playlist.name));
             return;
@@ -3881,17 +3881,18 @@ impl AppView {
         if before.as_ref().is_some_and(|b| ids.contains(b)) {
             return;
         }
+        let chosen: HashSet<&String> = ids.iter().collect();
         let moving: Vec<String> = playlist
             .track_ids
             .iter()
-            .filter(|id| ids.contains(id))
+            .filter(|id| chosen.contains(id))
             .cloned()
             .collect();
         if moving.is_empty() {
             // Songs from elsewhere dropped here: add them at that spot.
             return self.insert_into_playlist(&opened, playlist, ids.to_vec(), before, cx);
         }
-        playlist.track_ids.retain(|id| !ids.contains(id));
+        playlist.track_ids.retain(|id| !chosen.contains(id));
         self.insert_into_playlist(&opened, playlist, moving, before, cx);
     }
 
@@ -3907,7 +3908,8 @@ impl AppView {
     ) {
         // Songs already in it (dropped again from elsewhere) are not added twice.
         let mut ids = ids;
-        ids.retain(|id| !playlist.track_ids.contains(id));
+        let held: HashSet<&String> = playlist.track_ids.iter().collect();
+        ids.retain(|id| !held.contains(id));
         ids.dedup();
         let at = before
             .and_then(|b| playlist.track_ids.iter().position(|id| *id == b))
@@ -3942,7 +3944,8 @@ impl AppView {
         // As shown when the change was made: only the change is saved (see
         // `Library::save_playlist_changes`).
         let opened = playlist.clone();
-        let ids: Vec<String> = self.selected_tracks().into_iter().map(|t| t.id).collect();
+        let selected = self.selected_tracks().into_iter();
+        let ids: HashSet<String> = selected.map(|track| track.id).collect();
         let before = playlist.track_ids.len();
         playlist.track_ids.retain(|id| !ids.contains(id));
         let removed = before - playlist.track_ids.len();

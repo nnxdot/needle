@@ -1263,19 +1263,13 @@ impl Needle {
             return Err(failed("A smart playlist picks its own songs"));
         }
         // Only songs in the library: any text dropped on a playlist is not a song.
-        let known: std::collections::HashSet<String> = self
-            .library
-            .tracks_by_ids(&ids)?
+        let known = self.library.known_ids(&ids)?;
+        let mut held: std::collections::HashSet<String> =
+            playlist.track_ids.iter().cloned().collect();
+        let new: Vec<String> = ids
             .into_iter()
-            .map(|t| t.id)
+            .filter(|song| known.contains(song) && held.insert(song.clone()))
             .collect();
-        let mut new: Vec<String> = vec![];
-        for song in ids {
-            if known.contains(&song) && !playlist.track_ids.contains(&song) && !new.contains(&song)
-            {
-                new.push(song);
-            }
-        }
         let count = new.len() as u32;
         if count == 0 {
             return Ok(PlaylistSaved::unchanged(id));
@@ -1299,25 +1293,22 @@ impl Needle {
         if before.as_ref().is_some_and(|b| ids.contains(b)) {
             return Ok(PlaylistSaved::unchanged(id));
         }
+        let chosen: std::collections::HashSet<&String> = ids.iter().collect();
         let moving: Vec<String> = playlist
             .track_ids
             .iter()
-            .filter(|t| ids.contains(t))
+            .filter(|t| chosen.contains(t))
             .cloned()
             .collect();
         let mut adding = if moving.is_empty() {
             // New to the list: only songs in the library.
-            let known: std::collections::HashSet<String> = self
-                .library
-                .tracks_by_ids(&ids)?
-                .into_iter()
-                .map(|t| t.id)
-                .collect();
+            let known = self.library.known_ids(&ids)?;
             ids.into_iter().filter(|id| known.contains(id)).collect()
         } else {
             moving
         };
-        playlist.track_ids.retain(|t| !adding.contains(t));
+        let leaving: std::collections::HashSet<&String> = adding.iter().collect();
+        playlist.track_ids.retain(|t| !leaving.contains(t));
         adding.dedup();
         let at = before
             .and_then(|b| playlist.track_ids.iter().position(|t| *t == b))
@@ -1338,6 +1329,7 @@ impl Needle {
         let _edit = DESK.playlist_edit.lock().unwrap_or_else(|p| p.into_inner());
         let mut playlist = self.playlist(&id)?;
         let before = playlist.track_ids.len();
+        let ids: std::collections::HashSet<String> = ids.into_iter().collect();
         playlist.track_ids.retain(|t| !ids.contains(t));
         let removed = (before - playlist.track_ids.len()) as u32;
         playlist.updated_at = chrono::Utc::now().timestamp();
