@@ -111,7 +111,7 @@ import fyi.nnx.needle.ui.fromServer
 import fyi.nnx.needle.ui.isSourceRow
 import fyi.nnx.needle.ui.keepAndSave
 import fyi.nnx.needle.ui.keepOffline
-import fyi.nnx.needle.ui.libraryWrite
+import fyi.nnx.needle.ui.ratingWrite
 import fyi.nnx.needle.ui.offMain
 import fyi.nnx.needle.ui.onComputer
 import fyi.nnx.needle.ui.openIn
@@ -279,7 +279,7 @@ fun SongStars(song: Song, modifier: Modifier = Modifier) {
                 val want = if (stars == n) 0 else n
                 val was = stars
                 stars = want
-                libraryWrite({ core.rate(song.id, want.toUByte()) }, { stars = was; showMessage("Could not rate it: ${it.message}") }) {
+                ratingWrite(song, { core.rate(song.id, want.toUByte()) }, { stars = was; showMessage("Could not rate it: ${it.message}") }) {
                     showMessage(if (want == 0) "Stars taken off" else "Rated ${"★".repeat(want)}")
                 }
             }) {

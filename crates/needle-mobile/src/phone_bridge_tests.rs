@@ -128,6 +128,20 @@ fn compact_mobile_lists_keep_membership_and_order() {
             .unwrap();
     }
 
+    let mut songs = needle.songs().unwrap();
+    for by_artist in [false, true] {
+        if by_artist {
+            songs.sort_by_cached_key(|s| s.artist.to_lowercase());
+        }
+        let index = needle.song_index(by_artist).unwrap();
+        let ids = index.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(ids, songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
+        let page = needle.songs_by_ids(ids[1..3].to_vec()).unwrap();
+        assert_eq!(
+            page.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+            ids[1..3]
+        );
+    }
     let key = needle.albums().unwrap().remove(0).key;
     assert_eq!(
         needle.album_song_ids(key.clone()).unwrap(),
@@ -1213,14 +1227,22 @@ fn a_streamed_songs_tags_come_from_the_queue() {
     };
     let found = |id: &str| crate::media::queued_track(&state, id).map(|t| t.title);
     assert_eq!(found(&song.id).as_deref(), Some("Song t1"));
-    assert_eq!(found(&later.id).as_deref(), Some("Song t2"), "a queued one too");
+    assert_eq!(
+        found(&later.id).as_deref(),
+        Some("Song t2"),
+        "a queued one too"
+    );
     assert_eq!(found("nowhere"), None);
     // With nothing playing, an id outside the library is still "no longer in the library".
     let dir = tempfile::tempdir().unwrap();
     let needle = needle(&dir);
-    let gone = needle.song_tags(song.id.clone()).err().map(|e| e.to_string());
+    let gone = needle
+        .song_tags(song.id.clone())
+        .err()
+        .map(|e| e.to_string());
     assert!(
-        gone.as_deref().is_some_and(|e| e.contains("no longer in the library")),
+        gone.as_deref()
+            .is_some_and(|e| e.contains("no longer in the library")),
         "{gone:?}"
     );
     needle.shutdown();

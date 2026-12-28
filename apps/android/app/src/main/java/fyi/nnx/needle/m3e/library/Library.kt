@@ -101,6 +101,8 @@ import fyi.nnx.needle.ui.core
 import fyi.nnx.needle.ui.count
 import fyi.nnx.needle.ui.playSongs
 import fyi.nnx.needle.ui.rememberLoaded
+import fyi.nnx.needle.ui.rememberSongIndex
+import fyi.nnx.needle.ui.rememberSongRows
 import fyi.nnx.needle.ui.storyYear
 
 /** The Library's kinds, in the connected group (all four fit, rule "connected groups fit"). */
@@ -423,27 +425,27 @@ fun ArtistsKind(padding: PaddingValues, top: @Composable () -> Unit = {}, line: 
 /** Every song, by title or artist: a plain list, with Play and Shuffle above it. */
 @Composable
 fun SongsKind(padding: PaddingValues, order: Order, top: @Composable () -> Unit = {}, line: @Composable (String?) -> Unit) {
-    val load = rememberLoaded { songs() }
+    val load = rememberSongIndex(order == Order.Artist)
     val songs by load
-    val list = remember(songs, order) {
-        songs.orEmpty().let { s -> if (order == Order.Artist) s.sortedBy { it.artist.lowercase() } else s.sortedBy { it.title.lowercase() } }
-    }
+    val list = songs?.ids.orEmpty()
     val playing = rememberPlayingId()
     val state = rememberLazyListState()
+    val rows = rememberSongRows(songs, state, headers = 3)
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = padding) {
             item(key = "top") { top() }
-            item(key = "line") { line(songs?.let { count(it.size, "song") }) }
-            if (list.isNotEmpty()) item(key = "play") { PlayShuffle({ playSongs(list.map { it.id }) }, { playSongs(list.map { it.id }.shuffled()) }) }
+            item(key = "line") { line(songs?.let { count(it.ids.size, "song") }) }
+            if (list.isNotEmpty()) item(key = "play") { PlayShuffle({ playSongs(list) }, { playSongs(list.shuffled()) }) }
             if (load.loading) items(8) { RowPlaceholder() }
-            items(list.size, key = { list[it].id }) { i ->
-                val s = list[i]
-                SongRow(s, playing = s.id == playing) { playSongs(list.map { it.id }, i) }
+            items(list.size, key = { list[it] }) { i ->
+                val song = rows[list[i]]
+                if (song == null) RowPlaceholder()
+                else SongRow(song, playing = song.id == playing) { playSongs(list, i) }
             }
             if (songs != null && list.isEmpty()) item { QuietLine("No songs yet.") }
         }
         QuickScroll(state, list.size + 3, Modifier.align(Alignment.CenterEnd).padding(bottom = padding.calculateBottomPadding())) { i ->
-            list.getOrNull(i - 3)?.let { indexLetter(if (order == Order.Artist) it.artist else it.title) }
+            songs?.letters?.getOrNull(i - 3)
         }
     }
 }

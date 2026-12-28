@@ -440,7 +440,7 @@ fun SongStars(song: Song, modifier: Modifier = Modifier, size: androidx.compose.
                 // The stars change at once; a write that fails puts them back.
                 val was = stars
                 stars = want
-                libraryWrite({ core.rate(song.id, want.toUByte()) }, { stars = was; showMessage("Could not rate it: ${it.message}") }) {
+                ratingWrite(song, { core.rate(song.id, want.toUByte()) }, { stars = was; showMessage("Could not rate it: ${it.message}") }) {
                     showMessage(if (want == 0) "Stars taken off" else "Rated ${"★".repeat(want)}")
                 }
             }) {

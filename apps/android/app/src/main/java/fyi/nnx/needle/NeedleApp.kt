@@ -120,9 +120,21 @@ class NeedleApp : Application() {
     /** Changes whenever the library may have changed (a scan finished), so lists load again. */
     val libraryVersion = MutableStateFlow(0)
 
+    /** A rating can change Favorites, but leaves the Songs index in the same order. */
+    val songOrderVersion = MutableStateFlow(0)
+    data class RatingChange(val revision: Long, val id: String?)
+    val ratingChange = MutableStateFlow(RatingChange(0L, null))
+    fun ratingChanged(song: Song) {
+        // A video's heart may belong to another row. Refresh the visible page in that case.
+        ratingChange.update { RatingChange(it.revision + 1, song.id.takeUnless { song.isVideo }) }
+        libraryVersion.update { it + 1 }
+        wake()
+    }
+
     /** The library changed: pages read it again. Safe from any thread (none is lost). */
     fun libraryChanged() {
         fyi.nnx.needle.ui.invalidateFileStamps()
+        songOrderVersion.update { it + 1 }
         libraryVersion.update { it + 1 }
     }
     val themeVersion = MutableStateFlow(0)

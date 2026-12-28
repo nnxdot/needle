@@ -238,11 +238,12 @@ private class Library(private val core: Needle) : MediaLibraryService.MediaLibra
             FAVORITE -> playback?.current?.let { song ->
                 executor.execute {
                     runCatching { core.toggleFavorite(song.id) }
-                    NeedleApp.instance.libraryChanged()
+                    NeedleApp.instance.ratingChanged(song)
                 }
             }
             else -> return Futures.immediateFuture(androidx.media3.session.SessionResult(androidx.media3.session.SessionError.ERROR_NOT_SUPPORTED))
         }
+        NeedleApp.instance.wake()
         return Futures.immediateFuture(androidx.media3.session.SessionResult(androidx.media3.session.SessionResult.RESULT_SUCCESS))
     }
 

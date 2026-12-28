@@ -80,7 +80,7 @@ object WearLink {
             "favorite" -> playback?.current?.let { song ->
                 NeedleApp.instance.scope.launch(Dispatchers.IO) {
                     runCatching { NeedleApp.instance.core.toggleFavorite(song.id) }
-                    NeedleApp.instance.libraryChanged()
+                    NeedleApp.instance.ratingChanged(song)
                     NeedleApp.instance.wake()
                 }
             }

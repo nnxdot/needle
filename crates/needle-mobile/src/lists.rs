@@ -1,5 +1,5 @@
 //! Small projections for library-wide indexes and bounded reads for visible rows.
-use crate::{Needle, Result, catalogue::SongSource};
+use crate::{Needle, Result, Song, catalogue::SongSource};
 use needle_core::database::Library;
 
 #[derive(uniffi::Record)]
@@ -18,12 +18,51 @@ pub struct StationSeed {
     pub title: String,
 }
 
+#[derive(uniffi::Record)]
+pub struct SongIndexEntry {
+    pub id: String,
+    /// The name for the quick-scroll bubble, in the chosen order.
+    pub label: String,
+}
+
 fn display_artist(artist: String) -> String {
     if artist.is_empty() {
         "Unknown artist".into()
     } else {
         artist
     }
+}
+
+// Keep songs()'s selection and tie order, including its limit before hiding missing files.
+// SQLite NOCASE alone cannot replace the Unicode sort.
+fn song_index(library: &Library, by_artist: bool) -> anyhow::Result<Vec<SongIndexEntry>> {
+    let rule = needle_core::query::compile("", 0)?;
+    let db = library.connection()?;
+    let mut statement = db.prepare(&format!(
+        "SELECT t.id, t.title, t.artist, t.missing FROM tracks t ORDER BY {} LIMIT {}",
+        rule.order, rule.limit
+    ))?;
+    let mut rows = statement.query([])?;
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next()? {
+        if !row.get::<_, bool>(3)? {
+            let title = row.get::<_, String>(1)?;
+            let artist = if by_artist {
+                display_artist(row.get(2)?)
+            } else {
+                String::new()
+            };
+            entries.push((row.get::<_, String>(0)?, title, artist));
+        }
+    }
+    entries.sort_by_cached_key(|(_, title, artist)| (artist.to_lowercase(), title.to_lowercase()));
+    Ok(entries
+        .into_iter()
+        .map(|(id, title, artist)| SongIndexEntry {
+            id,
+            label: if by_artist { artist } else { title },
+        })
+        .collect())
 }
 
 fn station_seeds(library: &Library) -> anyhow::Result<Vec<StationSeed>> {
@@ -104,6 +143,20 @@ impl Needle {
 
     pub fn station_seeds(&self) -> Result<Vec<StationSeed>> {
         Ok(station_seeds(&self.library)?)
+    }
+
+    pub fn song_index(&self, by_artist: bool) -> Result<Vec<SongIndexEntry>> {
+        Ok(song_index(&self.library, by_artist)?)
+    }
+
+    pub fn songs_by_ids(&self, ids: Vec<String>) -> Result<Vec<Song>> {
+        Ok(self
+            .library
+            .tracks_by_ids(&ids)?
+            .iter()
+            .filter(|t| !t.missing)
+            .map(Song::from)
+            .collect())
     }
 
     pub fn album_song_ids(&self, key: String) -> Result<Vec<String>> {
