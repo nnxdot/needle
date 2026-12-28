@@ -170,17 +170,35 @@ pub fn covered_files(root: &Path) -> HashSet<PathBuf> {
 
 /// Audio files these cue sheets split into tracks.
 pub fn covered_by(sheets: &[PathBuf]) -> HashSet<PathBuf> {
+    coverage(sheets).0
+}
+
+/// A sheet can cover some recordings while it still waits for others to arrive.
+pub(crate) fn coverage(sheets: &[PathBuf]) -> (HashSet<PathBuf>, Vec<PathBuf>) {
     let mut covered = HashSet::new();
+    let mut pending = Vec::new();
     for path in sheets {
         let Ok(bytes) = fs::read(path) else { continue };
         let folder = path.parent().unwrap_or(Path::new("."));
-        for track in parse(&bytes).tracks {
+        let mut missing = false;
+        let sheet = parse(&bytes);
+        let mut recordings = HashSet::new();
+        for track in &sheet.tracks {
+            // A missing recording can require a directory search for another extension.
+            if !recordings.insert(&track.file) {
+                continue;
+            }
             if let Some(file) = locate(folder, &track.file).and_then(|p| p.canonicalize().ok()) {
                 covered.insert(file);
+            } else {
+                missing = true;
             }
         }
+        if missing {
+            pending.push(path.clone());
+        }
     }
-    covered
+    (covered, pending)
 }
 
 /// Add or update the songs of one cue sheet. Returns how many were new or changed.

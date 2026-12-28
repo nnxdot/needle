@@ -193,6 +193,8 @@ impl Library {
             CREATE INDEX IF NOT EXISTS tracks_rating_order ON tracks(rating DESC,id);
             CREATE INDEX IF NOT EXISTS tracks_added ON tracks(added_at);
             CREATE INDEX IF NOT EXISTS tracks_hash ON tracks(content_hash);
+            CREATE INDEX IF NOT EXISTS tracks_cue_audio ON tracks(json_extract(data,'$.cue.audio'))
+                WHERE json_extract(data,'$.cue.audio') IS NOT NULL;
             CREATE INDEX IF NOT EXISTS tracks_legacy_size ON tracks(json_extract(data,'$.file_size'))
                 WHERE content_hash <> '' AND (content_hash < 'q1:' OR content_hash >= 'q1;')
                 AND json_extract(data,'$.cue') IS NULL;
@@ -200,6 +202,7 @@ impl Library {
             CREATE INDEX IF NOT EXISTS tracks_bpm ON tracks(bpm);
             CREATE INDEX IF NOT EXISTS tracks_search_order ON tracks(artist COLLATE NOCASE,album COLLATE NOCASE,disc,track_number,id);
             CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY, last_scan INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS pending_cue_sheets(path TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS playlists(id TEXT PRIMARY KEY, name TEXT NOT NULL, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS playlist_videos(id TEXT PRIMARY KEY, path TEXT NOT NULL, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS server_playlist_own(plugin TEXT NOT NULL, id TEXT NOT NULL, description TEXT NOT NULL, cover TEXT, PRIMARY KEY(plugin,id));
@@ -978,6 +981,10 @@ impl Library {
         for folder in folders {
             for separator in ['/', '\\'] {
                 let (first, after) = paths_inside(folder, separator);
+                tx.execute(
+                    "DELETE FROM pending_cue_sheets WHERE path>=?1 AND path<?2",
+                    [&first, &after],
+                )?;
                 removed += tx.execute(
                     "DELETE FROM tracks WHERE path>=?1 AND path<?2",
                     [first, after],

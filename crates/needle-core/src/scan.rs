@@ -222,7 +222,7 @@ fn import_folder(
         }
     }
     // Album files split by a CUE sheet are imported as the sheet's tracks, not as one song.
-    let covered = crate::cue::covered_by(&sheets);
+    let (covered, pending_sheets) = crate::cue::coverage(&sheets);
     if !covered.is_empty() {
         files.retain(|f| !f.canonicalize().is_ok_and(|p| covered.contains(&p)));
     }
@@ -263,7 +263,7 @@ fn import_folder(
         library.add_root(&root.to_string_lossy())?;
     }
     if !cancel.load(Ordering::Relaxed) {
-        mark_missing(library, &root, &seen)?;
+        mark_missing(library, &root, &seen, &pending_sheets)?;
         if library.settings().is_ok_and(|s| s.forget_missing) {
             state.forgotten = library.forget_missing(&broken)?;
         }
@@ -302,6 +302,7 @@ fn mark_missing(
     library: &Library,
     root: &Path,
     seen: &std::collections::HashSet<String>,
+    pending_sheets: &[PathBuf],
 ) -> Result<()> {
     let mut db = library.connection()?;
     // A file that went is its own path, and a folder that went is the range inside it.
@@ -334,6 +335,16 @@ fn mark_missing(
     }
     // One save for all of them, made after the slow looks at the disk.
     let transaction = db.transaction()?;
+    // Replace only the unresolved sheets in the part of the tree we just scanned.
+    transaction.execute(
+        "DELETE FROM pending_cue_sheets WHERE path=?1 OR (path>=?2 AND path<?3)",
+        [&*here, &first, &after],
+    )?;
+    for sheet in pending_sheets {
+        transaction
+            .prepare_cached("INSERT INTO pending_cue_sheets(path) VALUES(?)")?
+            .execute([sheet.to_string_lossy()])?;
+    }
     for id in gone {
         transaction
             .prepare_cached("UPDATE tracks SET missing=1 WHERE id=?")?
@@ -1545,12 +1556,84 @@ fn is_picture(path: &Path) -> bool {
     })
 }
 
-fn has_sheet(folder: &Path) -> bool {
-    fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|entry| is_sheet(&entry.path()))
+/// A split track is filed under its sheet, which may be in a sibling folder.
+/// Scan the smallest folder containing both so the scan also skips the whole recording.
+fn changed_cue_folders(
+    library: &Library,
+    roots: &[PathBuf],
+    songs: &BTreeSet<PathBuf>,
+    folders: &BTreeSet<PathBuf>,
+    gone: &[PathBuf],
+) -> Result<BTreeSet<PathBuf>> {
+    let inside = |path: &Path| roots.iter().any(|root| path.starts_with(root));
+    let mut affected = BTreeSet::new();
+    let mut revisit = |path: &Path, sheet: &Path| {
+        if let Some(common) = path.ancestors().find(|p| sheet.starts_with(p))
+            && common != path
+            && inside(common)
+        {
+            affected.insert(common.to_path_buf());
+        }
+    };
+    let db = library.connection()?;
+    // A folder move can be reported without any events for the files inside it.
+    let mut owners = db.prepare_cached(
+        "SELECT path FROM tracks WHERE json_extract(data,'$.cue.audio') = ?1
+         OR (json_extract(data,'$.cue.audio') >= ?2 AND json_extract(data,'$.cue.audio') < ?3)",
+    )?;
+    for path in songs.iter().chain(folders).chain(gone) {
+        let here = path.to_string_lossy();
+        let (first, after) = crate::database::paths_inside(&here, std::path::MAIN_SEPARATOR);
+        let mut rows = owners.query([&*here, &first, &after])?;
+        while let Some(row) = rows.next()? {
+            let track = row.get_ref(0)?.as_str()?;
+            if let Some((sheet, _)) = track.rsplit_once('#') {
+                revisit(path, Path::new(sheet));
+            }
+        }
+    }
+    if songs.is_empty() && folders.is_empty() {
+        return Ok(affected);
+    }
+
+    // Cover libraries scanned before unresolved sheets were recorded.
+    let mut candidates = BTreeSet::new();
+    let mut checked = HashSet::new();
+    for path in songs.iter().chain(folders) {
+        for folder in path.ancestors().skip(1) {
+            if !inside(folder) || !checked.insert(folder) {
+                break;
+            }
+            let sheets = fs::read_dir(folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| is_sheet(path));
+            candidates.extend(sheets);
+        }
+    }
+    // A recording that just arrived may have no track rows yet. Only read
+    // unresolved sheets from roots where a song or folder appeared.
+    let mut pending =
+        db.prepare_cached("SELECT path FROM pending_cue_sheets WHERE path>=?1 AND path<?2")?;
+    for root in roots {
+        if checked.contains(root.as_path()) {
+            let (first, after) =
+                crate::database::paths_inside(&root.to_string_lossy(), std::path::MAIN_SEPARATOR);
+            for row in pending.query_map([first, after], |row| row.get::<_, String>(0))? {
+                candidates.insert(PathBuf::from(row?));
+            }
+        }
+    }
+    for sheet in candidates {
+        for audio in crate::cue::covered_by(std::slice::from_ref(&sheet)) {
+            if songs.contains(&audio) || audio.ancestors().any(|p| folders.contains(p)) {
+                revisit(&audio, &sheet);
+            }
+        }
+    }
+    Ok(affected)
 }
 
 /// A later picture event starts a new lookup, including when a previously chosen
@@ -1651,19 +1734,9 @@ fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<
             _ => {}
         }
     }
-    // Split tracks are filed under their sheet, so losing the audio also needs a sheet
-    // scan. Check up to the watched root: a nearer sheet may belong to another recording.
-    let mut checked = HashSet::new();
-    for song in songs.iter().chain(gone.iter().filter(|path| is_song(path))) {
-        for folder in song.ancestors().skip(1) {
-            if !inside(folder) || !checked.insert(folder) {
-                break; // A previous visit also checked all the parents.
-            }
-            if has_sheet(folder) {
-                folders.insert(folder.to_path_buf());
-            }
-        }
-    }
+    folders.extend(changed_cue_folders(
+        library, &roots, &songs, &folders, &gone,
+    )?);
     // A folder inside another one of these is read with it, and so is a song.
     let mut outermost: Vec<PathBuf> = vec![];
     for folder in folders {
@@ -1713,7 +1786,7 @@ fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<
         &mut |_| {},
     )?;
     for path in &gone {
-        mark_missing(library, path, &HashSet::new())?;
+        mark_missing(library, path, &HashSet::new(), &[])?;
     }
     if library
         .settings()
@@ -1903,16 +1976,30 @@ mod tests {
         (directory, root, library)
     }
 
+    fn sibling_cue_album() -> (tempfile::TempDir, PathBuf, Library) {
+        let (directory, root, library) = music(&[]);
+        write_song(&root.join("live/show.wav"), 30);
+        fs::create_dir(root.join("sheets")).unwrap();
+        write_sheet(&root.join("sheets/show.cue"), "../live/show.wav");
+        import(&library, &root, Default::default(), |_| {}).unwrap();
+        assert_eq!(names(&library, ""), ["First", "Second"]);
+        (directory, root, library)
+    }
+
+    fn check_watched_album(library: &Library, root: &Path, expected: &[&str]) {
+        let watched = names(library, "");
+        import(library, root, Default::default(), |_| {}).unwrap();
+        assert_eq!(names(library, ""), expected);
+        assert_eq!(watched, expected);
+    }
+
     #[test]
     fn deleting_cue_audio_retires_the_split_tracks() {
         let (_directory, root, library) = cue_album("show.wav");
         let audio = root.join("show.wav");
         fs::remove_file(&audio).unwrap();
         report(&library, &[(audio, true)]);
-        let watched = names(&library, "");
-        assert!(watched.is_empty(), "{watched:?}");
-        import(&library, &root, Default::default(), |_| {}).unwrap();
-        assert_eq!(names(&library, ""), watched);
+        check_watched_album(&library, &root, &[]);
     }
 
     #[test]
@@ -1921,10 +2008,65 @@ mod tests {
         let audio = root.join("live/audio/show.wav");
         write_song(&audio, 31);
         report(&library, &[(audio, false)]);
-        let watched = names(&library, "");
-        assert_eq!(watched, ["First", "Second"]);
-        import(&library, &root, Default::default(), |_| {}).unwrap();
-        assert_eq!(names(&library, ""), watched);
+        check_watched_album(&library, &root, &["First", "Second"]);
+    }
+
+    #[test]
+    fn rewriting_cue_audio_in_a_sibling_folder_keeps_only_the_split_tracks() {
+        let (_directory, root, library) = sibling_cue_album();
+        let audio = root.join("live/show.wav");
+        write_song(&audio, 31);
+        report(&library, &[(audio, false)]);
+        check_watched_album(&library, &root, &["First", "Second"]);
+    }
+
+    #[test]
+    fn deleting_cue_audio_in_a_sibling_folder_retires_the_split_tracks() {
+        let (_directory, root, library) = sibling_cue_album();
+        let audio = root.join("live/show.wav");
+        fs::remove_file(&audio).unwrap();
+        report(&library, &[(audio, true)]);
+        check_watched_album(&library, &root, &[]);
+    }
+
+    #[test]
+    fn moving_a_cue_audio_folder_out_retires_the_split_tracks() {
+        let (directory, root, library) = cue_album("live/show.wav");
+        let live = root.join("live");
+        fs::rename(&live, directory.path().join("away")).unwrap();
+        report(&library, &[(live, true)]);
+        check_watched_album(&library, &root, &[]);
+    }
+
+    #[test]
+    fn moving_a_cue_audio_folder_in_resolves_an_unmatched_sheet() {
+        for (sheet, recording) in [
+            ("show.cue", "live/show.wav"),
+            ("sheets/show.cue", "../live/show.wav"),
+        ] {
+            let (directory, root, library) = music(&[]);
+            let sheet = root.join(sheet);
+            fs::create_dir_all(sheet.parent().unwrap()).unwrap();
+            write_sheet(&sheet, recording);
+            import(&library, &root, Default::default(), |_| {}).unwrap();
+            assert!(names(&library, "").is_empty());
+            let away = directory.path().join("away");
+            write_song(&away.join("show.wav"), 30);
+            let live = root.join("live");
+            fs::rename(away, &live).unwrap();
+            report(&library, &[(live, true)]);
+            check_watched_album(&library, &root, &["First", "Second"]);
+        }
+    }
+
+    #[test]
+    fn an_unrelated_cue_sheet_does_not_trigger_a_root_scan() {
+        let (_directory, root, library) = cue_album("live/show.wav");
+        write_song(&root.join("unseen.wav"), 37);
+        let song = root.join("other/radio.wav");
+        write_song(&song, 40);
+        report(&library, &[(song, true)]);
+        assert_eq!(names(&library, ""), ["First", "Second", "radio"]);
     }
 
     #[test]
