@@ -102,6 +102,69 @@ fn needle(dir: &tempfile::TempDir) -> Arc<Needle> {
     Needle::new(dir.path().to_string_lossy().into()).unwrap()
 }
 
+#[test]
+fn compact_mobile_lists_keep_membership_and_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let needle = needle(&dir);
+    for (id, title, artist) in [
+        ("a", "Élan", "Two"),
+        ("b", "élan", "One"),
+        ("c", "Alpha", "Two"),
+        ("d", "Gone", "One"),
+        ("e", "First", ""),
+    ] {
+        needle
+            .library
+            .upsert(&needle_core::model::Track {
+                id: id.into(),
+                path: format!("{id}.flac"),
+                title: title.into(),
+                artist: artist.into(),
+                album: "Album".into(),
+                album_artist: "Group".into(),
+                missing: id == "d",
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    let now = chrono::Utc::now().timestamp();
+    for id in ["a", "d", "c"] {
+        needle
+            .library
+            .record_listen(&needle_core::model::Listen {
+                id: format!("listen-{id}"),
+                track_id: id.into(),
+                title: format!("Track {id}"),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                album_artist: "Group".into(),
+                started_at: now - 60,
+                listened_seconds: 45.0,
+                duration: 60.0,
+                qualified: true,
+                cover: String::new(),
+            })
+            .unwrap();
+    }
+    let seeds = needle.station_seeds().unwrap();
+    assert_eq!(seeds.len(), 2);
+    assert_eq!(
+        seeds
+            .into_iter()
+            .map(|s| (s.id, s.title))
+            .collect::<Vec<_>>(),
+        needle
+            .stats(Some(30))
+            .unwrap()
+            .top_songs
+            .into_iter()
+            .filter_map(|s| Some((s.song_id?, s.title)))
+            .collect::<Vec<_>>()
+    );
+    needle.shutdown();
+}
+
 /// Play next and Add to queue: each source song as its track, with the Windows app's reasons
 /// for the same rows; nothing for an empty list.
 #[test]

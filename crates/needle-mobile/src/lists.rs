@@ -1,5 +1,6 @@
 //! Small projections for library-wide indexes and bounded reads for visible rows.
 use crate::{Needle, Result, catalogue::SongSource};
+use needle_core::database::Library;
 
 #[derive(uniffi::Record)]
 pub struct SourceSongRow {
@@ -11,12 +12,36 @@ pub struct SourceSongRow {
     pub source: SongSource,
 }
 
+#[derive(uniffi::Record)]
+pub struct StationSeed {
+    pub id: String,
+    pub title: String,
+}
+
 fn display_artist(artist: String) -> String {
     if artist.is_empty() {
         "Unknown artist".into()
     } else {
         artist
     }
+}
+
+fn station_seeds(library: &Library) -> anyhow::Result<Vec<StationSeed>> {
+    let ranked = library.top_history_tracks(chrono::Utc::now().timestamp() - 30 * 86_400)?;
+    let db = library.connection()?;
+    let mut present = db.prepare_cached("SELECT 1 FROM tracks WHERE id=? AND missing=0")?;
+    let mut seeds = Vec::new();
+    for row in ranked {
+        if let Some(id) = row.track_id
+            && present.exists([&id])?
+        {
+            seeds.push(StationSeed {
+                id,
+                title: row.title,
+            });
+        }
+    }
+    Ok(seeds)
 }
 
 #[uniffi::export]
@@ -39,5 +64,9 @@ impl Needle {
                 source: row.source.into(),
             })
             .collect())
+    }
+
+    pub fn station_seeds(&self) -> Result<Vec<StationSeed>> {
+        Ok(station_seeds(&self.library)?)
     }
 }

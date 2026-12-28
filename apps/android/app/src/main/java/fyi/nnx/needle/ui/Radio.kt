@@ -169,9 +169,7 @@ private fun startStation(id: String, title: String) {
 internal fun startYourStation() {
     showMessage("Tuning in…")
     NeedleApp.instance.scope.launch(Dispatchers.IO) {
-        val top = runCatching { core.stats(30u).topSongs.mapNotNull { it.songId } }.getOrDefault(emptyList())
-        val any = runCatching { core.anySong()?.id }.getOrNull()
-        val started = (top + listOfNotNull(any)).firstOrNull { runCatching { core.startRadio(it) }.isSuccess }
+        val started = core.startRankedStation()
         if (started == null) {
             showMessage("Add music first")
         } else {
@@ -334,4 +332,11 @@ private fun StationCard(seed: Ranked) {
         Text(seed.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
         Text(seed.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+/** Only ask for a random song when no ranked seed could start the station. */
+internal fun fyi.nnx.needle.core.Needle.startRankedStation(): String? {
+    fun start(id: String) = runCatching { startRadio(id) }.isSuccess
+    return runCatching { stationSeeds() }.getOrDefault(emptyList()).firstOrNull { start(it.id) }?.id
+        ?: runCatching { anySong()?.id }.getOrNull()?.takeIf(::start)
 }
