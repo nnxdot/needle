@@ -79,6 +79,7 @@ pub(super) struct Run {
     /// The volume and speed last sent.
     volume: Cell<Option<f32>>,
     rate: Option<f32>,
+    capabilities: Cell<Option<outside::PlayerCan>>,
 }
 
 impl Run {
@@ -94,14 +95,38 @@ impl Run {
         }
     }
     fn can(&self) -> outside::PlayerCan {
-        self.slot
+        if let Some(can) = self.capabilities.get() {
+            return can;
+        }
+        let can = self
+            .slot
             .as_ref()
             .map(|s| s.player.can())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        self.capabilities.set(Some(can));
+        can
     }
 }
 
 impl Worker {
+    /// A player can gain or lose controls without being reloaded.
+    pub(super) fn refresh_capabilities(&self) {
+        if let Some(run) = &self.outside.run {
+            run.capabilities.set(None);
+        }
+    }
+
+    pub(super) fn current_abilities(&self, track: &crate::model::Track) -> outside::Abilities {
+        let kind = outside::kind_of(track);
+        if let outside::StreamKind::Outside(player) = &kind
+            && let Some(run) = &self.outside.run
+            && player == &run.player
+        {
+            return outside::player_abilities(run.can());
+        }
+        outside::abilities_for(track, &kind)
+    }
+
     /// The outside song's place now: what the player reported, moved on by the time since.
     pub(super) fn outside_position(&self) -> Option<f64> {
         let run = self.outside.run.as_ref()?;
@@ -176,7 +201,7 @@ impl Worker {
         let Some(run) = &self.outside.run else {
             return;
         };
-        let Some(slot) = run.slot.as_ref().filter(|s| s.player.can().volume) else {
+        let Some(slot) = run.slot.as_ref().filter(|_| run.can().volume) else {
             return;
         };
         let volume = self.outside_volume(run);
@@ -270,18 +295,19 @@ impl Worker {
             failed_at: None,
             volume: Cell::new(None),
             rate: None,
+            capabilities: Cell::new(None),
         };
         match &slot {
             Some(slot) => {
                 // Events of an earlier song are not this one's.
                 slot.take_events();
                 slot.player.load(load);
-                if slot.player.can().rate {
+                if run.can().rate {
                     let rate = self.tempo.get().speed;
                     slot.player.set_rate(rate);
                     run.rate = Some(rate);
                 }
-                if slot.player.can().volume {
+                if run.can().volume {
                     let volume = self.outside_volume(&run);
                     run.volume.set(Some(volume));
                     slot.player.set_volume(volume);
@@ -513,6 +539,8 @@ impl Worker {
             (Some(old), Some(new)) if !Arc::ptr_eq(old, new) => {
                 let at = run.position;
                 run.slot = now.clone();
+                run.capabilities.set(None);
+                run.rate = None;
                 run.load.start_at = at;
                 run.state = PlayerState::Loading;
                 run.volume.set(None);
@@ -523,6 +551,7 @@ impl Worker {
             }
             (Some(_), None) => {
                 run.slot = None;
+                run.capabilities.set(None);
                 if !matches!(run.state, PlayerState::Failed(_)) {
                     run.state = PlayerState::Failed(Reason::NoPlayer);
                 }
@@ -675,6 +704,8 @@ mod tests {
         playing: bool,
         position: f64,
         volumes: Vec<f32>,
+        capabilities_read: usize,
+        capabilities: Option<PlayerCan>,
         /// Load fails with this code.
         fail: Option<&'static str>,
     }
@@ -797,7 +828,9 @@ mod tests {
             inner.playing = false;
         }
         fn can(&self) -> PlayerCan {
-            self.can
+            let mut inner = self.inner();
+            inner.capabilities_read += 1;
+            inner.capabilities.unwrap_or(self.can)
         }
     }
 
@@ -850,6 +883,28 @@ mod tests {
         fn finish_outside(&mut self, fake: &FakePlayer) {
             fake.advance(1000., 60.);
             self.worker.tick().unwrap();
+        }
+    }
+
+    #[test]
+    fn one_capability_callback_per_tick_and_changes_are_visible() {
+        let (mut rig, fake, src) = outside_rig(
+            "changing-controls",
+            Settings {
+                online_media: false,
+                ..Default::default()
+            },
+        );
+        let list = rig.mixed(&src, &["o-1"]);
+        rig.run(Command::PlayAt(list, 0));
+        rig.until_outside(&fake, "o-1");
+        for can in [PlayerCan::default(), fake.can] {
+            let before = fake.inner().capabilities_read;
+            fake.inner().capabilities = Some(can);
+            rig.worker.tick().unwrap();
+            assert_eq!(fake.inner().capabilities_read - before, 1);
+            assert_eq!(rig.state().abilities.speed, can.rate);
+            assert_eq!(rig.state().abilities.needle_volume, can.volume);
         }
     }
 

@@ -2562,6 +2562,7 @@ impl Worker {
         }
     }
     fn handle(&mut self, command: Command) -> Result<bool> {
+        self.refresh_capabilities();
         // A time of the lyrics' clock is a place of the playing item (DESIGN part 20).
         let command = match command {
             Command::SeekLyrics(seconds) => Command::Seek(self.lyrics_place(seconds)),
@@ -3400,6 +3401,7 @@ impl Worker {
         }
     }
     fn tick(&mut self) -> Result<()> {
+        self.refresh_capabilities();
         if self
             .draining
             .as_ref()
@@ -3527,16 +3529,21 @@ impl Worker {
         }
         let switch = self.switch_now();
         let remaining = self.remaining_seconds(position);
-        let mut state = self.state.lock().unwrap();
-        state.output_device = self.settings.output_device.clone();
         // Always the item on its way while nothing has started yet: one opening, else one put on
         // the output and not started (a stream already here opens at once; a video's start may
         // wait for its picture). Never none in between: an app would take the player away.
-        state.current = self
+        let current = self
             .loading
             .clone()
             .or_else(|| self.queue.active.clone())
             .or_else(|| self.queue.staged.front().cloned());
+        let abilities = current
+            .as_ref()
+            .map(|c| self.current_abilities(&c.track))
+            .unwrap_or_default();
+        let mut state = self.state.lock().unwrap();
+        state.output_device = self.settings.output_device.clone();
+        state.current = current;
         state.loading = self.loading.is_some() || self.outside_loading();
         state.outside = self.outside_now();
         state.bitrate = state
@@ -3544,11 +3551,7 @@ impl Worker {
             .as_ref()
             .and_then(|c| playing_bitrate(&c.track, state.outside.is_some()));
         state.error_kind = self.error_kind(state.error.as_deref());
-        state.abilities = state
-            .current
-            .as_ref()
-            .map(|c| crate::outside::abilities(&c.track))
-            .unwrap_or_default();
+        state.abilities = abilities;
         if let Some(queue) = queue {
             state.queue = queue;
             state.queue_version = self.queue.version;

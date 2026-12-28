@@ -431,15 +431,19 @@ pub fn abilities_for(track: &Track, kind: &StreamKind) -> Abilities {
         }
         StreamKind::Outside(player) => {
             let can = slot(player).map(|s| s.player.can()).unwrap_or_default();
-            Abilities {
-                speed: can.rate,
-                pitch: can.pitch,
-                ab_loop: can.seek && can.exact_time,
-                lyrics_timing_editor: can.seek && can.exact_time,
-                needle_volume: can.volume,
-                ..Abilities::default()
-            }
+            player_abilities(can)
         }
+    }
+}
+
+pub(crate) fn player_abilities(can: PlayerCan) -> Abilities {
+    Abilities {
+        speed: can.rate,
+        pitch: can.pitch,
+        ab_loop: can.seek && can.exact_time,
+        lyrics_timing_editor: can.seek && can.exact_time,
+        needle_volume: can.volume,
+        ..Abilities::default()
     }
 }
 
