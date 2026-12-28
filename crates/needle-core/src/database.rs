@@ -29,6 +29,13 @@ fn fits_rule(db: &Connection, q: &query::Query) -> Result<bool> {
             <= i64::try_from(q.limit)?)
 }
 
+/// The first path inside a folder, and the first after them all: a range for the path index.
+pub(crate) fn paths_inside(folder: &str, separator: char) -> (String, String) {
+    let base = folder.trim_end_matches(['/', '\\']);
+    let after = char::from(separator as u8 + 1);
+    (format!("{base}{separator}"), format!("{base}{after}"))
+}
+
 /// When a thread of this app last waited for another writer, in milliseconds since the first look.
 static LAST_WAIT: AtomicU64 = AtomicU64::new(0);
 

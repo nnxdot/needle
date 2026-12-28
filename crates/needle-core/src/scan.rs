@@ -7,6 +7,7 @@ use lofty::{
     probe::Probe,
 };
 use std::{
+    collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
@@ -155,6 +156,17 @@ pub fn import(
     cancel: Arc<AtomicBool>,
     mut progress: impl FnMut(ScanProgress),
 ) -> Result<ScanProgress> {
+    import_folder(library, root, true, &cancel, &mut progress)
+}
+
+/// Reads a music folder, or with `music_folder` off a folder inside one.
+fn import_folder(
+    library: &Library,
+    root: &Path,
+    music_folder: bool,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(ScanProgress),
+) -> Result<ScanProgress> {
     let root = root
         .canonicalize()
         .with_context(|| format!("Cannot access {}", root.display()))?;
@@ -222,13 +234,15 @@ pub fn import(
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
     let mut broken = vec![];
+    let known = known_files(library, &root).unwrap_or_default();
     import_files(
         library,
         files,
-        &cancel,
+        &known,
+        cancel,
         &mut state,
         &mut broken,
-        &mut progress,
+        progress,
     )?;
     for sheet in sheets {
         if cancel.load(Ordering::Relaxed) {
@@ -245,7 +259,9 @@ pub fn import(
             }
         }
     }
-    library.add_root(&root.to_string_lossy())?;
+    if music_folder {
+        library.add_root(&root.to_string_lossy())?;
+    }
     if !cancel.load(Ordering::Relaxed) {
         mark_missing(library, &root, &seen)?;
         if library.settings().is_ok_and(|s| s.forget_missing) {
@@ -268,7 +284,11 @@ pub fn import(
     ));
     // Each song's album artist under Settings' album rule (new songs, and songs read again).
     if state.imported > 0
-        && let Err(e) = library.apply_album_rule()
+        && let Err(e) = if music_folder {
+            library.apply_album_rule()
+        } else {
+            library.apply_album_rule_in(&BTreeSet::from([root]))
+        }
     {
         crate::logfile::warn(format!("The album rule: {e:#}"));
     }
@@ -283,16 +303,20 @@ fn mark_missing(
     root: &Path,
     seen: &std::collections::HashSet<String>,
 ) -> Result<()> {
-    let db = library.connection()?;
+    let mut db = library.connection()?;
+    // A file that went is its own path, and a folder that went is the range inside it.
+    let here = root.to_string_lossy();
+    let (first, after) = crate::database::paths_inside(&here, std::path::MAIN_SEPARATOR);
     let rows: Vec<(String, String, bool)> = db
-        .prepare(
+        .prepare_cached(
             "SELECT id, path, json_extract(data, '$.cue') IS NOT NULL FROM tracks
-             WHERE missing=0 AND path NOT LIKE ?1",
+             WHERE missing=0 AND (path=?1 OR (path>=?2 AND path<?3))",
         )?
-        .query_map([format!("{}%", crate::sources::SCHEME)], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        .query_map([&*here, &first, &after], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?
         .collect::<std::result::Result<_, _>>()?;
+    let mut gone = vec![];
     for (id, path, cue) in rows {
         // A CUE song's path is its sheet's, with its place after a #.
         let file = if cue {
@@ -305,9 +329,17 @@ fn mark_missing(
             && Path::new(file).starts_with(root)
             && fs::metadata(file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         {
-            db.execute("UPDATE tracks SET missing=1 WHERE id=?", [id])?;
+            gone.push(id);
         }
     }
+    // One save for all of them, made after the slow looks at the disk.
+    let transaction = db.transaction()?;
+    for id in gone {
+        transaction
+            .prepare_cached("UPDATE tracks SET missing=1 WHERE id=?")?
+            .execute([id])?;
+    }
+    transaction.commit()?;
     Ok(())
 }
 
@@ -321,16 +353,18 @@ struct Known {
     cover: bool,
 }
 
-/// Every song's [`Known`], by path.
-fn known_files(library: &Library) -> Result<std::collections::HashMap<String, Known>> {
+/// The [`Known`] of every song under `root`, by path.
+fn known_files(library: &Library, root: &Path) -> Result<std::collections::HashMap<String, Known>> {
     let db = library.connection()?;
+    let (first, after) =
+        crate::database::paths_inside(&root.to_string_lossy(), std::path::MAIN_SEPARATOR);
     let mut stmt = db.prepare(
         "SELECT path, json_extract(data, '$.modified_at'), json_extract(data, '$.file_size'),
                 missing, json_extract(data, '$.metadata_version'),
                 json_extract(data, '$.artwork') IS NOT NULL
-         FROM tracks",
+         FROM tracks WHERE path>=?1 AND path<?2",
     )?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map([first, after], |r| {
         Ok((
             r.get::<_, String>(0)?,
             Known {
@@ -409,6 +443,7 @@ fn dsf_tags(path: &Path) -> Result<lofty::file::TaggedFile> {
 fn import_files(
     library: &Library,
     files: Vec<PathBuf>,
+    known: &std::collections::HashMap<String, Known>,
     cancel: &AtomicBool,
     state: &mut ScanProgress,
     broken: &mut Vec<String>,
@@ -416,12 +451,12 @@ fn import_files(
 ) -> Result<()> {
     let workers = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
-        .clamp(2, 8);
+        .clamp(2, 8)
+        .min(files.len());
     let (job_tx, job_rx) = crossbeam_channel::bounded::<PathBuf>(256);
     let (done_tx, done_rx) = crossbeam_channel::unbounded::<(PathBuf, Result<Option<Track>>)>();
-    let known = known_files(library).unwrap_or_default();
     let covers = std::sync::Mutex::new(std::collections::HashMap::new());
-    let (known, covers) = (&known, &covers);
+    let covers = &covers;
     std::thread::scope(|scope| {
         for _ in 0..workers {
             let (jobs, done) = (job_rx.clone(), done_tx.clone());
@@ -962,7 +997,7 @@ fn replace_verified(
 /// Write through a same-directory temporary file; retain a backup before replacing the original.
 pub fn write_tags(library: &Library, id: &str, edit: &TagEdit) -> Result<()> {
     write_tags_one(library, id, edit)?;
-    album_rule_after_edit(library);
+    album_rule_after_edit(library, &[id.to_string()]);
     Ok(())
 }
 
@@ -1027,8 +1062,15 @@ fn write_tags_one(library: &Library, id: &str, edit: &TagEdit) -> Result<()> {
 }
 
 /// New tags can move songs to another album under Settings' album rule.
-fn album_rule_after_edit(library: &Library) {
-    if let Err(e) = library.apply_album_rule() {
+fn album_rule_after_edit(library: &Library, ids: &[String]) {
+    let placed = library.tracks_by_ids(ids).and_then(|tracks| {
+        let folders = tracks
+            .iter()
+            .filter_map(|track| Path::new(&track.path).parent().map(Path::to_path_buf))
+            .collect();
+        library.apply_album_rule_in(&folders)
+    });
+    if let Err(e) = placed {
         crate::logfile::warn(format!("The album rule: {e:#}"));
     }
 }
@@ -1167,7 +1209,7 @@ fn write_tags_batch_on(
     }
     state.current.clear();
     progress(state);
-    album_rule_after_edit(library);
+    album_rule_after_edit(library, &report.saved);
     Ok(report)
 }
 
@@ -1331,14 +1373,11 @@ pub fn watch(
     use notify::Watcher;
     let worker_library = library.clone();
     let (tx, rx) = crossbeam_channel::bounded::<()>(1);
+    let changes = Arc::new(std::sync::Mutex::new(Changes::default()));
+    let noted = changes.clone();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         if let Ok(event) = result
-            && matches!(
-                event.kind,
-                notify::EventKind::Create(_)
-                    | notify::EventKind::Modify(_)
-                    | notify::EventKind::Remove(_)
-            )
+            && noted.lock().unwrap_or_else(|e| e.into_inner()).note(event)
         {
             let _ = tx.try_send(());
         }
@@ -1352,20 +1391,202 @@ pub fn watch(
         while rx.recv().is_ok() {
             std::thread::sleep(std::time::Duration::from_millis(800));
             while rx.try_recv().is_ok() {}
-            if let Ok(roots) = worker_library.roots() {
-                for root in roots {
-                    let _ = import(
-                        &worker_library,
-                        Path::new(&root),
-                        Arc::new(AtomicBool::new(false)),
-                        |_| {},
-                    );
+            let seen = std::mem::take(&mut *changes.lock().unwrap_or_else(|e| e.into_inner()));
+            if seen.lost {
+                if let Ok(roots) = worker_library.roots() {
+                    for root in roots {
+                        let _ = import(
+                            &worker_library,
+                            Path::new(&root),
+                            Arc::new(AtomicBool::new(false)),
+                            |_| {},
+                        );
+                    }
                 }
+            } else if seen.paths.is_empty() {
+                continue;
+            } else if let Err(error) = import_changes(&worker_library, seen.paths) {
+                crate::logfile::warn(format!("Reading a change in a music folder: {error:#}"));
             }
             on_change();
         }
     });
     Ok(watcher)
+}
+
+/// What the watcher saw in the music folders since the last look.
+#[derive(Default)]
+struct Changes {
+    /// Each path, and whether it came, went or was renamed: else only what is in it changed.
+    paths: HashMap<PathBuf, bool>,
+    /// The system lost some changes, so only a look at every folder finds them.
+    lost: bool,
+}
+
+impl Changes {
+    /// Whether the event is about anything a scan would see.
+    fn note(&mut self, event: notify::Event) -> bool {
+        use notify::{EventKind, event::ModifyKind};
+        if event.need_rescan() {
+            self.lost = true;
+            return true;
+        }
+        let named = match event.kind {
+            EventKind::Create(_)
+            | EventKind::Remove(_)
+            | EventKind::Modify(ModifyKind::Name(_)) => true,
+            EventKind::Modify(_) => false,
+            _ => return false,
+        };
+        for path in event.paths {
+            *self.paths.entry(path).or_default() |= named;
+        }
+        true
+    }
+}
+
+fn is_sheet(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("cue"))
+}
+
+fn is_song(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        EXTENSIONS.contains(&extension.to_string_lossy().to_lowercase().as_str())
+    })
+}
+
+fn is_picture(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        matches!(
+            extension.to_string_lossy().to_lowercase().as_str(),
+            "jpg" | "jpeg" | "png" | "webp"
+        )
+    })
+}
+
+fn has_sheet(folder: &Path) -> bool {
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| is_sheet(&entry.path()))
+}
+
+/// Takes in only what changed: the songs named, the folders that came, and the songs that went.
+fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<()> {
+    // Songs on a drive that was unplugged are not gone, so a folder that cannot be read is left.
+    let roots: Vec<PathBuf> = library
+        .roots()?
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|root| fs::read_dir(root).is_ok())
+        .collect();
+    let inside = |path: &Path| roots.iter().any(|root| path.starts_with(root));
+    let mut folders = BTreeSet::new();
+    let mut songs = BTreeSet::new();
+    let mut gone = vec![];
+    for (path, named) in changed {
+        let copy = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(is_needle_copy);
+        let Some(folder) = path.parent().filter(|_| inside(&path) && !copy) else {
+            continue;
+        };
+        match fs::symlink_metadata(&path) {
+            // Windows also reports a folder as changed for each file that changes in it.
+            Ok(found) if found.is_dir() => {
+                if named {
+                    folders.insert(path);
+                }
+            }
+            Ok(found) if found.is_file() => {
+                if is_song(&path) {
+                    songs.insert(path);
+                } else if is_sheet(&path) || (named && is_picture(&path)) {
+                    // A sheet splits songs beside it, and a cover is for songs without one.
+                    folders.insert(folder.to_path_buf());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if is_sheet(&path) && inside(folder) {
+                    folders.insert(folder.to_path_buf());
+                }
+                gone.push(path);
+            }
+            _ => {}
+        }
+    }
+    // A CUE sheet beside a song or above it may split it: then the sheet's folder is read whole.
+    let mut sheets: HashMap<PathBuf, bool> = HashMap::new();
+    songs.retain(|song: &PathBuf| {
+        let split = song
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .filter(|folder| inside(folder))
+            .find(|folder| {
+                *sheets
+                    .entry(folder.to_path_buf())
+                    .or_insert_with(|| has_sheet(folder))
+            });
+        folders.extend(split.map(Path::to_path_buf));
+        split.is_none()
+    });
+    // A folder inside another one of these is read with it, and so is a song.
+    let mut outermost: Vec<PathBuf> = vec![];
+    for folder in folders {
+        if !outermost.iter().any(|outer| folder.starts_with(outer)) {
+            outermost.push(folder);
+        }
+    }
+    songs.retain(|song| !outermost.iter().any(|outer| song.starts_with(outer)));
+    let cancel = AtomicBool::new(false);
+    for folder in &outermost {
+        if let Err(error) = import_folder(library, folder, false, &cancel, &mut |_| {}) {
+            crate::logfile::warn(format!("Reading {}: {error:#}", folder.display()));
+        }
+    }
+    if songs.is_empty() && gone.is_empty() {
+        return Ok(());
+    }
+    let touched = songs
+        .iter()
+        .chain(&gone)
+        .filter_map(|path| path.parent().map(Path::to_path_buf))
+        .collect();
+    // A few songs are looked up one by one, and for many all that is known is read at once.
+    let mut known = HashMap::new();
+    if songs.len() > 100 {
+        for root in &roots {
+            known.extend(known_files(library, root)?);
+        }
+    }
+    let (mut state, mut broken) = (ScanProgress::default(), vec![]);
+    // New songs come first, so that a renamed file takes over its old record.
+    import_files(
+        library,
+        songs.into_iter().collect(),
+        &known,
+        &cancel,
+        &mut state,
+        &mut broken,
+        &mut |_| {},
+    )?;
+    for path in &gone {
+        mark_missing(library, path, &HashSet::new())?;
+    }
+    if library
+        .settings()
+        .is_ok_and(|settings| settings.forget_missing)
+    {
+        library.forget_missing(&broken)?;
+    }
+    if state.imported > 0 {
+        library.apply_album_rule_in(&touched)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1402,6 +1623,171 @@ mod tests {
         rx.recv_timeout(std::time::Duration::from_secs(8)).unwrap();
         assert_eq!(library.count().unwrap(), 1);
     }
+    fn write_song(path: &Path, sample: i16) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut writer = hound::WavWriter::create(
+            path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 44100,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for _ in 0..4410 {
+            writer.write_sample(sample).unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    /// A library with one music folder, read once.
+    fn music(files: &[&str]) -> (tempfile::TempDir, PathBuf, Library) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap().join("music");
+        std::fs::create_dir(&root).unwrap();
+        for (number, file) in files.iter().enumerate() {
+            write_song(&root.join(file), number as i16 + 1);
+        }
+        let library = Library::open(directory.path().join("db")).unwrap();
+        import(&library, &root, Default::default(), |_| {}).unwrap();
+        (directory, root, library)
+    }
+
+    fn report(library: &Library, changed: &[(PathBuf, bool)]) {
+        import_changes(library, changed.iter().cloned().collect()).unwrap();
+    }
+
+    fn names(library: &Library, rule: &str) -> Vec<String> {
+        let mut names: Vec<String> = library
+            .search(rule)
+            .unwrap()
+            .into_iter()
+            .filter(|track| !track.missing)
+            .map(|track| track.title)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_change_reads_only_what_it_names() {
+        let (_directory, root, library) = music(&["a.wav", "b.wav", "sub/c.wav"]);
+        // Two files are new and one is named: the other shows whether everything was read.
+        write_song(&root.join("d.wav"), 10);
+        write_song(&root.join("unseen.wav"), 11);
+        report(&library, &[(root.join("d.wav"), true)]);
+        assert_eq!(names(&library, ""), ["a", "b", "c", "d"]);
+
+        // A renamed song keeps its record.
+        let before = library.search("a").unwrap().remove(0);
+        library.rate(&before.id, 4).unwrap();
+        fs::rename(root.join("a.wav"), root.join("sub/moved.wav")).unwrap();
+        report(
+            &library,
+            &[
+                (root.join("a.wav"), true),
+                (root.join("sub/moved.wav"), true),
+            ],
+        );
+        let after = library.track(&before.id).unwrap().unwrap();
+        assert_eq!((after.title.as_str(), after.rating), ("moved", 4));
+        assert_eq!(names(&library, ""), ["b", "c", "d", "moved"]);
+
+        fs::remove_file(root.join("b.wav")).unwrap();
+        report(&library, &[(root.join("b.wav"), true)]);
+        assert_eq!(names(&library, ""), ["c", "d", "moved"]);
+
+        // A folder that came is read whole, and one that only changed is not.
+        write_song(&root.join("album/one.wav"), 20);
+        write_song(&root.join("album/two.wav"), 21);
+        report(&library, &[(root.join("album"), false)]);
+        assert_eq!(names(&library, ""), ["c", "d", "moved"]);
+        report(&library, &[(root.join("album"), true)]);
+        assert_eq!(names(&library, ""), ["c", "d", "moved", "one", "two"]);
+        assert_eq!(library.roots().unwrap().len(), 1);
+
+        fs::rename(root.join("album"), root.parent().unwrap().join("away")).unwrap();
+        report(&library, &[(root.join("album"), true)]);
+        assert_eq!(names(&library, ""), ["c", "d", "moved"]);
+    }
+
+    #[test]
+    fn an_unplugged_music_folder_keeps_its_songs() {
+        let (_directory, root, library) = music(&["a.wav", "sub/b.wav"]);
+        fs::rename(&root, root.with_file_name("unplugged")).unwrap();
+        report(
+            &library,
+            &[
+                (root.clone(), true),
+                (root.join("a.wav"), true),
+                (root.join("sub"), true),
+            ],
+        );
+        assert_eq!(names(&library, ""), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_change_beside_a_cue_sheet_keeps_the_album_split() {
+        let (_directory, root, library) = music(&["other.wav"]);
+        let audio = root.join("live/show.wav");
+        let sheet = root.join("live/show.cue");
+        write_song(&audio, 30);
+        fs::write(
+            &sheet,
+            "FILE \"show.wav\" WAVE\n TRACK 01 AUDIO\n  TITLE \"First\"\n  INDEX 01 00:00:00\n TRACK 02 AUDIO\n  TITLE \"Second\"\n  INDEX 01 00:00:04\n",
+        )
+        .unwrap();
+        report(&library, &[(sheet.clone(), true)]);
+        assert_eq!(names(&library, ""), ["First", "Second", "other"]);
+        report(&library, &[(audio.clone(), false)]);
+        assert_eq!(names(&library, ""), ["First", "Second", "other"]);
+
+        fs::remove_file(&sheet).unwrap();
+        report(&library, &[(sheet, true)]);
+        assert_eq!(names(&library, ""), ["other", "show"]);
+    }
+
+    #[test]
+    fn a_new_cover_reaches_songs_without_one() {
+        let (_directory, root, library) = music(&["album/a.wav", "b.wav"]);
+        let cover = root.join("album/cover.jpg");
+        fs::write(&cover, b"made up").unwrap();
+        report(&library, &[(cover.clone(), true)]);
+        let artwork = |name: &str| library.search(name).unwrap().remove(0).artwork;
+        assert_eq!(artwork("a"), Some(cover.to_string_lossy().into_owned()));
+        assert_eq!(artwork("b"), None);
+    }
+
+    #[test]
+    fn the_watcher_notes_what_came_and_what_only_changed() {
+        use notify::{
+            Event, EventKind,
+            event::{AccessKind, CreateKind, Flag, ModifyKind, RenameMode},
+        };
+        let mut changes = Changes::default();
+        let event = |kind, path: &str| Event::new(kind).add_path(path.into());
+        assert!(!changes.note(event(EventKind::Access(AccessKind::Any), "/m/read")));
+        assert!(changes.note(event(EventKind::Modify(ModifyKind::Any), "/m/a")));
+        assert!(changes.note(event(EventKind::Create(CreateKind::Any), "/m/b")));
+        // Written to after it came: it still came.
+        assert!(changes.note(event(EventKind::Modify(ModifyKind::Any), "/m/b")));
+        let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
+        assert!(changes.note(event(renamed, "/m/c").add_path("/m/d".into())));
+        assert!(!changes.lost);
+        let mut named: Vec<(PathBuf, bool)> = changes.paths.clone().into_iter().collect();
+        named.sort();
+        let expected = [
+            ("/m/a", false),
+            ("/m/b", true),
+            ("/m/c", true),
+            ("/m/d", true),
+        ];
+        assert_eq!(named, expected.map(|(path, came)| (path.into(), came)));
+        assert!(changes.note(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
+        assert!(changes.lost);
+    }
+
     #[test]
     fn editing_tags_preserves_samples_and_original_backup() {
         use rodio::Decoder;
