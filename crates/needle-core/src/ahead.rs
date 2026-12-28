@@ -57,6 +57,12 @@ struct Ahead {
     duration: Option<Duration>,
 }
 
+#[cfg(test)]
+thread_local! {
+    // Each synthetic player runs on its calling test thread.
+    pub(crate) static DECODERS: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+}
+
 /// `source`, decoded ahead.
 pub fn read(source: Boxed) -> Boxed {
     let (channels, rate) = (source.channels(), source.sample_rate());
@@ -66,10 +72,25 @@ pub fn read(source: Boxed) -> Boxed {
     let (played, empty) = bounded(PIECES);
     let (sought, again) = bounded(1);
     let theirs = song.clone();
+    #[cfg(test)]
+    let live = DECODERS.with(Arc::clone);
     // When the system gives no thread, the output decodes the song itself (see `next`).
     let _ = std::thread::Builder::new()
         .name("song decoder".into())
-        .spawn(move || decode(&theirs, &give, &empty, &again));
+        .spawn(move || {
+            #[cfg(test)]
+            let _guard = {
+                struct Live(Arc<std::sync::atomic::AtomicUsize>);
+                impl Drop for Live {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                live.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Live(live)
+            };
+            decode(&theirs, &give, &empty, &again)
+        });
     // No wait for the first piece: an output that just opened would fill up with silence.
     Box::new(Ahead {
         song,
@@ -231,6 +252,7 @@ mod tests {
         channels: u16,
         seekable: bool,
         breaks_at: usize,
+        delay: Duration,
         asked: Arc<Asked>,
     }
     #[derive(Default)]
@@ -241,6 +263,9 @@ mod tests {
     impl Iterator for Numbers {
         type Item = f32;
         fn next(&mut self) -> Option<f32> {
+            if self.at == 0 {
+                std::thread::sleep(self.delay);
+            }
             assert!(self.at != self.breaks_at, "a decoder that breaks (a test)");
             self.asked.samples.fetch_add(1, SeqCst);
             let here = std::thread::current().id();
@@ -272,6 +297,7 @@ mod tests {
                     underlying_source: "a test",
                 });
             }
+            std::thread::sleep(self.delay);
             let frame = (place.as_secs_f64() * 8000.).round() as usize;
             self.at = (frame * self.channels as usize).min(self.end);
             Ok(())
@@ -285,11 +311,27 @@ mod tests {
             channels,
             seekable: true,
             breaks_at: usize::MAX,
+            delay: Duration::ZERO,
             asked: asked.clone(),
         };
         (source, asked)
     }
 
+    #[test]
+    #[ignore = "reports blocking latency using synthetic delays"]
+    fn review_slow_read_and_seek() {
+        let (mut source, _) = numbers(1, 100000);
+        source.delay = Duration::from_millis(25);
+        let start = Instant::now();
+        let mut buffered = read(Box::new(source));
+        assert_eq!(buffered.next(), Some(0.));
+        let first = start.elapsed();
+        let start = Instant::now();
+        buffered.try_seek(Duration::from_secs(2)).unwrap();
+        let seek = start.elapsed();
+        assert_eq!(buffered.next(), Some(16000.));
+        println!("25 ms simulated delay, first sample {first:?}, seek {seek:?}");
+    }
     #[test]
     fn the_same_samples_come_out_and_another_thread_makes_them() {
         for (channels, end) in [(1, 0), (1, 1), (2, 2048), (2, 90_001), (6, 100_000)] {

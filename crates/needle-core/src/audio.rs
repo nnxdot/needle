@@ -1125,25 +1125,13 @@ struct Gate {
     /// The song held (its number from `Worker::append`); 0 for none.
     hold: std::sync::atomic::AtomicU64,
     hit: std::sync::atomic::AtomicBool,
-    /// Songs queued on the output and taken back (numbers `drop_from..=drop_to`, 0 for none):
-    /// each ends before its first sample. `waiting` counts those the output has not reached.
-    drop_from: std::sync::atomic::AtomicU64,
-    drop_to: std::sync::atomic::AtomicU64,
+    /// Empty markers left in Rodio until it reaches them.
     waiting: std::sync::atomic::AtomicUsize,
 }
-impl Gate {
-    fn dropped(&self, serial: u64) -> bool {
-        use std::sync::atomic::Ordering::SeqCst;
-        let from = self.drop_from.load(SeqCst);
-        from != 0 && serial >= from && serial <= self.drop_to.load(SeqCst)
-    }
-    fn clear_dropped(&self) {
-        use std::sync::atomic::Ordering::SeqCst;
-        self.drop_from.store(0, SeqCst);
-        self.drop_to.store(0, SeqCst);
-        self.waiting.store(0, SeqCst);
-    }
-}
+
+#[path = "audio_staged.rs"]
+mod staged;
+use staged::{Marker, Slot};
 
 struct Marked<S> {
     inner: S,
@@ -1153,8 +1141,6 @@ struct Marked<S> {
     tx: Sender<(u64, QueueItem, u64)>,
     gate: Arc<Gate>,
     serial: u64,
-    /// Taken back before it started (see [`Gate`]), and counted as passed.
-    skipped: bool,
     /// For the visualizer: mono samples gathered since the last hand-over, the frame being
     /// summed, and how many samples until it is asked again whether anyone is looking.
     scope: Vec<f32>,
@@ -1184,7 +1170,6 @@ impl<S: Source> Marked<S> {
             tx,
             gate,
             serial,
-            skipped: false,
             scope: Vec::with_capacity(512),
             frame: 0.,
             channel: 0,
@@ -1206,22 +1191,6 @@ impl<S: Source> Iterator for Marked<S> {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
         use std::sync::atomic::Ordering::Relaxed;
-        if !self.started && self.gate.dropped(self.serial) {
-            if !self.skipped {
-                self.skipped = true;
-                // One fewer waiting, never below 0. A plain compare-exchange loop: newer Rust
-                // deprecates `fetch_update` for `try_update`, which older toolchains lack.
-                let waiting = &self.gate.waiting;
-                let mut n = waiting.load(Relaxed);
-                while n > 0 {
-                    match waiting.compare_exchange_weak(n, n - 1, Relaxed, Relaxed) {
-                        Ok(_) => break,
-                        Err(now) => n = now,
-                    }
-                }
-            }
-            return None;
-        }
         if !self.started && self.gate.hold.load(Relaxed) == self.serial {
             self.gate.hit.store(true, Relaxed);
             self.gave();
@@ -1475,7 +1444,8 @@ struct Worker {
     /// Each song put on the output gets a number; the ones not started yet, with their
     /// albums, in order.
     serial: u64,
-    staged_serials: VecDeque<(u64, String)>,
+    staged_serials: VecDeque<(u64, String, Arc<Slot>)>,
+    vacant: Option<std::sync::Weak<Slot>>,
     /// A song an outside player plays, or one waiting for the song before it to end.
     outside: outside_run::Outside,
     /// Catalogue link songs that failed, and the kind of the error shown.
@@ -1608,6 +1578,7 @@ impl Worker {
             gate: Arc::default(),
             serial: 0,
             staged_serials: VecDeque::new(),
+            vacant: None,
             outside: outside_run::Outside::default(),
             links: links::Links::default(),
             clock: video_run::ClockState::default(),
@@ -1787,13 +1758,9 @@ impl Worker {
             sink.stop();
         }
         self.staged_serials.clear();
-        self.gate
-            .hold
-            .store(0, std::sync::atomic::Ordering::Relaxed);
-        self.gate
-            .hit
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        self.gate.clear_dropped();
+        self.vacant = None;
+        // A late drop on the old sink must never decrement the new sink's count.
+        self.gate = Arc::default();
         self.tempo.clear_position();
         self.switch.reset();
         #[cfg(windows)]
@@ -1813,7 +1780,7 @@ impl Worker {
             while self
                 .staged_serials
                 .front()
-                .is_some_and(|(s, _)| *s <= serial)
+                .is_some_and(|(s, _, _)| *s <= serial)
             {
                 self.staged_serials.pop_front();
             }
@@ -2163,8 +2130,9 @@ impl Worker {
             return Ok(());
         }
         // Songs taken back still count in the sink until the output passes them.
-        let taken_back = self.gate.waiting.load(std::sync::atomic::Ordering::Relaxed);
-        while self.sink.as_ref().unwrap().len() < 2 + taken_back {
+        while self.sink.as_ref().unwrap().len()
+            < 2 + self.gate.waiting.load(std::sync::atomic::Ordering::Relaxed)
+        {
             // One song at a time: the next waits for the one opening.
             if self.opening.is_some() {
                 break;
@@ -2381,7 +2349,6 @@ impl Worker {
                 .hold
                 .store(serial, std::sync::atomic::Ordering::Relaxed);
         }
-        self.staged_serials.push_back((serial, album));
         if let Some(control) = switch {
             self.switch.staged(serial, &item.track.id, control);
         }
@@ -2398,7 +2365,11 @@ impl Worker {
             self.sink.as_ref().unwrap().pause();
         }
         self.queue.staged.push_back(item);
-        self.sink.as_ref().unwrap().append(marked);
+        let (slot, marker) = Marker::stage(marked, self.vacant.take());
+        self.staged_serials.push_back((serial, album, slot));
+        if let Some(marker) = marker {
+            self.sink.as_ref().unwrap().append(marker);
+        }
         self.wake_renderer();
     }
     /// Blend the start of `track` over the previous song's ending, and set up its own ending
@@ -2540,7 +2511,7 @@ impl Worker {
             return;
         }
         let hold = match self.staged_serials.front() {
-            Some((serial, album)) if self.sleep_holds(album) => *serial,
+            Some((serial, album, _)) if self.sleep_holds(album) => *serial,
             _ => 0,
         };
         self.gate.hold.store(hold, Relaxed);
@@ -3144,19 +3115,12 @@ impl Worker {
             .active_ending
             .clone()
             .map(|ending| ((*active.track).clone(), ending));
-        if let Some(&(first, _)) = self.staged_serials.front() {
-            use std::sync::atomic::Ordering::SeqCst;
-            // The end first, so the output never sees a start without it. Songs taken back
-            // earlier and not yet passed keep the old start.
-            self.gate.drop_to.store(self.serial, SeqCst);
-            let _ = self
-                .gate
-                .drop_from
-                .compare_exchange(0, first, SeqCst, SeqCst);
-            self.gate
-                .waiting
-                .fetch_add(self.staged_serials.len(), SeqCst);
-            self.staged_serials.clear();
+        while let Some((_, _, slot)) = self.staged_serials.pop_front() {
+            if !slot.cancel() {
+                // A first pull or a seek won the handoff while this edit was being made.
+                return self.rebuild_tail(queue);
+            }
+            self.vacant = Some(Arc::downgrade(&slot));
         }
         self.queue.staged.clear();
         self.queue.cycle = std::iter::once(active)
