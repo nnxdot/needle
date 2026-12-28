@@ -344,10 +344,14 @@ class NeedleApp : Application() {
                 }
                 if (wasScanning != scan.running) artistPicturesAllowed()
                 wasScanning = scan.running
-                // Nothing to follow closely while Needle is out of sight and nothing plays.
+                // Out of sight, one look a second is enough for the widgets and a watch.
                 // Just after a widget's press too, so the widget shows it at once.
-                val busy = !backgroundIdle || playback.playing || scan.running
-                kotlinx.coroutines.withTimeoutOrNull(if (busy) 200L else 2000L) { wakeUp.receive() }
+                val wait = when {
+                    !backgroundIdle || scan.running -> 200L
+                    playback.playing -> 1000L
+                    else -> 2000L
+                }
+                kotlinx.coroutines.withTimeoutOrNull(wait) { wakeUp.receive() }
             }
         }
         // Needle on the computer, once a second while connected to it; slower while backgrounded and idle.
