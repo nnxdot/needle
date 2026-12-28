@@ -3719,28 +3719,36 @@ impl AppView {
         {
             item.track.rating = rating;
         }
-        let ids: Vec<String> = ids.iter().map(|id| self.heart_target(id)).collect();
-        for id in &ids {
-            if let Err(e) = self.library.rate(id, rating) {
-                self.fail(e.to_string());
-                return;
-            }
-            // A song from a music server is rated on the server too.
-            if id.starts_with("src-") {
-                self.plugins.send(needle_core::plugins::PluginEvent::Rated {
-                    track_id: id.clone(),
-                    stars: rating,
-                });
-            }
-            for track in self.tracks.iter_mut().filter(|t| &t.id == id) {
-                track.rating = rating;
-            }
-            if let Some(track) = self.focused.as_mut().filter(|t| &t.id == id) {
-                track.rating = rating;
-            }
-            // The player's copies too: the Details panel shows the playing song from them.
-            self.player.send(Command::Rated(vec![id.clone()], rating));
+        let known = self.library.known_ids(ids).unwrap_or_default();
+        let ids: Vec<String> = ids
+            .iter()
+            .map(|id| match known.contains(id) {
+                true => id.clone(),
+                false => self.heart_target(id),
+            })
+            .collect();
+        if let Err(e) = self.library.rate_many(&ids, rating) {
+            self.fail(e.to_string());
+            return;
         }
+        let rated: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        for track in self
+            .tracks
+            .iter_mut()
+            .chain(self.focused.as_mut())
+            .filter(|track| rated.contains(track.id.as_str()))
+        {
+            track.rating = rating;
+        }
+        // A song from a music server is rated on the server too.
+        for id in ids.iter().filter(|id| id.starts_with("src-")) {
+            self.plugins.send(needle_core::plugins::PluginEvent::Rated {
+                track_id: id.clone(),
+                stars: rating,
+            });
+        }
+        // The player's copies too: the Details panel shows the playing song from them.
+        self.player.send(Command::Rated(ids, rating));
     }
 
     /// What a heart or stars on `id` act on: its own row; for a music video of a song in the

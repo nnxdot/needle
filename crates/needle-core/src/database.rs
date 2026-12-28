@@ -813,6 +813,34 @@ impl Library {
             .execute("UPDATE tracks SET rating=? WHERE id=?", params![rating, id])?;
         Ok(())
     }
+    /// Many songs in one save: a save of its own for each is what made a large selection slow.
+    pub fn rate_many(&self, ids: &[String], rating: i64) -> Result<()> {
+        if !(0..=5).contains(&rating) {
+            bail!("Rating must be between 0 and 5")
+        }
+        let mut connection = self.connection()?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for id in ids {
+            transaction
+                .prepare_cached("UPDATE tracks SET rating=? WHERE id=?")?
+                .execute(params![rating, id])?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+    /// Which of these ids are songs of the library.
+    pub fn known_ids(&self, ids: &[String]) -> Result<HashSet<String>> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare_cached("SELECT 1 FROM tracks WHERE id=?")?;
+        let mut known = HashSet::with_capacity(ids.len());
+        for id in ids {
+            if statement.exists([id])? {
+                known.insert(id.clone());
+            }
+        }
+        Ok(known)
+    }
     pub fn roots(&self) -> Result<Vec<String>> {
         let db = self.connection()?;
         let mut statement = db.prepare("SELECT path FROM roots ORDER BY path")?;
@@ -1609,6 +1637,12 @@ mod tests {
         }
         assert!(db.rate("t", 6).is_err());
         assert!(db.rate("t", -1).is_err());
+        let ids = ["t".to_string(), "not here".to_string()];
+        db.rate_many(&ids, 2).unwrap();
+        assert_eq!(db.track("t").unwrap().unwrap().rating, 2);
+        assert!(db.rate_many(&ids, 6).is_err());
+        assert_eq!(db.known_ids(&ids).unwrap(), HashSet::from(["t".into()]));
+        db.rate("t", 5).unwrap();
         db.upsert(&track).unwrap();
         assert_eq!(db.track("t").unwrap().unwrap().rating, 5);
         assert_eq!(db.search("rating = 5").unwrap().len(), 1);
