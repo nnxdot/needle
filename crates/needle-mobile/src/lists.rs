@@ -113,4 +113,12 @@ impl Needle {
     pub fn playlist_song_ids(&self, id: String) -> Result<Vec<String>> {
         Ok(playlist_ids(&self.library, &id)?)
     }
+
+    pub fn playlist_songs_waiting(&self, id: String) -> Result<bool> {
+        Ok(self
+            .library
+            .playlist_by_id(&id)?
+            .and_then(|p| p.server)
+            .is_some_and(|s| s.songs_waiting))
+    }
 }

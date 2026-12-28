@@ -285,7 +285,7 @@ private class Library(private val core: Needle) : MediaLibraryService.MediaLibra
                     parentId.startsWith("playlist:") -> {
                         val id = parentId.removePrefix("playlist:")
                         // An account playlist whose songs wait: read now, as opening its page does.
-                        if (offset == 0u && core.playlistsPage(0u, 1000u).firstOrNull { it.id == id }?.songsWaiting == true) {
+                        if (offset == 0u && core.playlistSongsWaiting(id)) {
                             runCatching { core.readServerPlaylist(id) }
                         }
                         songs(core.playlistSongsPage(id, offset, size), parentId)
