@@ -56,21 +56,36 @@ impl Query {
 /// or genre). Always takes the next track from the group with the most tracks left, which
 /// keeps the original order within each group.
 pub fn spread(tracks: Vec<Track>, field: &str) -> Vec<Track> {
-    use std::collections::{BinaryHeap, HashMap, VecDeque};
-    let key = |t: &Track| match field {
-        "album" => format!(
-            "{}\0{}",
-            t.album_artist.to_lowercase(),
-            t.album.to_lowercase()
-        ),
-        "genre" => t.genre.to_lowercase(),
-        _ => t.display_artist().to_lowercase(),
-    };
     let mut result = Vec::with_capacity(tracks.len());
+    result.extend(spread_by_key(tracks.into_iter().map(|track| {
+        let value = match field {
+            "album" => &track.album_artist,
+            "genre" => &track.genre,
+            _ => &track.artist,
+        };
+        (spread_key(field, value, &track.album), track)
+    })));
+    result
+}
+
+/// Shared with playlist summaries, which only read the grouping columns and artwork.
+pub(crate) fn spread_key(field: &str, value: &str, album: &str) -> String {
+    match field {
+        "album" => format!("{}\0{}", value.to_lowercase(), album.to_lowercase()),
+        "genre" => value.to_lowercase(),
+        _ if value.is_empty() => Track::default().display_artist().to_lowercase(),
+        _ => value.to_lowercase(),
+    }
+}
+
+pub(crate) fn spread_by_key<T>(
+    tracks: impl Iterator<Item = (String, T)>,
+) -> impl Iterator<Item = T> {
+    use std::collections::{BinaryHeap, HashMap, VecDeque};
     let mut places: HashMap<String, usize> = HashMap::new();
-    let mut groups: Vec<VecDeque<Track>> = vec![];
-    for track in tracks {
-        let place = *places.entry(key(&track)).or_insert_with(|| {
+    let mut groups: Vec<VecDeque<T>> = vec![];
+    for (key, track) in tracks {
+        let place = *places.entry(key).or_insert_with(|| {
             groups.push(VecDeque::new());
             groups.len() - 1
         });
@@ -84,13 +99,14 @@ pub fn spread(tracks: Vec<Track>, field: &str) -> Vec<Track> {
         .collect();
     // The group just used rests for one turn, so it follows itself only when no other is left.
     let mut resting: Option<(usize, usize)> = None;
-    while let Some((_, place)) = largest.pop().or_else(|| resting.take()) {
-        result.extend(groups[place].pop_front());
+    std::iter::from_fn(move || {
+        let (_, place) = largest.pop().or_else(|| resting.take())?;
+        let next = groups[place].pop_front();
         largest.extend(resting.take());
         let left = groups[place].len();
         resting = (left > 0).then_some((left, place));
-    }
-    result
+        next
+    })
 }
 
 const FIELDS: &[(&str, &str, bool)] = &[

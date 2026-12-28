@@ -29,6 +29,28 @@ fn fits_rule(db: &Connection, q: &query::Query) -> Result<bool> {
             <= i64::try_from(q.limit)?)
 }
 
+// Shuffled IDs and artwork use the same compact grouping columns after the
+// missing flag and payload. The shuffle includes missing rows even when the
+// caller only wants playable results.
+fn spread_columns(field: Option<&str>) -> &'static str {
+    match field {
+        Some("album") => ",t.album_artist,t.album",
+        Some("genre") => ",t.genre",
+        Some(_) => ",t.artist",
+        None => "",
+    }
+}
+
+fn spread_row_key(row: &rusqlite::Row<'_>, field: &str) -> Result<String> {
+    let value = row.get_ref(2)?.as_str()?;
+    let album = if field == "album" {
+        row.get_ref(3)?.as_str()?
+    } else {
+        ""
+    };
+    Ok(query::spread_key(field, value, album))
+}
+
 /// The first path inside a folder, and the first after them all: a range for the path index.
 pub(crate) fn paths_inside(folder: &str, separator: char) -> (String, String) {
     let base = folder.trim_end_matches(['/', '\\']);
@@ -408,8 +430,8 @@ impl Library {
     /// IDs of tracks matching `expression` (without deserializing track JSON).
     pub fn search_ids(&self, expression: &str) -> Result<Vec<String>> {
         let query = query::compile(expression, chrono::Utc::now().timestamp())?;
-        if query.spread.is_some() {
-            return Ok(self.search(expression)?.into_iter().map(|t| t.id).collect());
+        if let Some(field) = query.spread {
+            return self.spread_ids(&query, field, false);
         }
         let db = self.connection()?;
         let sql = format!(
@@ -538,16 +560,41 @@ impl Library {
             .query_map(rusqlite::params_from_iter(q.parameters), Self::row_track)?
             .collect::<rusqlite::Result<_>>()?)
     }
+    fn spread_ids(
+        &self,
+        q: &query::Query,
+        field: &str,
+        playable_only: bool,
+    ) -> Result<Vec<String>> {
+        let db = self.connection()?;
+        let mut stmt = db.prepare_cached(&format!(
+            "SELECT t.missing,t.id{} FROM {} WHERE ({}) ORDER BY {} LIMIT {}",
+            spread_columns(Some(field)),
+            q.from(),
+            q.filter(),
+            q.order,
+            q.limit
+        ))?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(&q.parameters))?;
+        let mut grouped = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = if playable_only && row.get::<_, bool>(0)? {
+                None
+            } else {
+                Some(row.get::<_, String>(1)?)
+            };
+            grouped.push((spread_row_key(row, field)?, id));
+        }
+        Ok(query::spread_by_key(grouped.into_iter())
+            .flatten()
+            .collect())
+    }
+
     /// Playable track IDs matching `expression` in rule order, without hydrating full track JSON.
     pub fn available_ids(&self, expression: &str) -> Result<Vec<String>> {
         let q = query::compile(expression, chrono::Utc::now().timestamp())?;
-        if q.spread.is_some() {
-            return Ok(self
-                .search(expression)?
-                .into_iter()
-                .filter(|t| !t.missing)
-                .map(|t| t.id)
-                .collect());
+        if let Some(field) = q.spread {
+            return self.spread_ids(&q, field, true);
         }
         let db = self.connection()?;
         let sql = if fits_rule(&db, &q)? {
@@ -577,7 +624,11 @@ impl Library {
     pub fn available_count(&self, expression: &str) -> Result<usize> {
         let q = query::compile(expression, chrono::Utc::now().timestamp())?;
         let db = self.connection()?;
-        let sql = if fits_rule(&db, &q)? {
+        Self::available_count_on(&db, &q, fits_rule(&db, &q)?)
+    }
+
+    fn available_count_on(db: &Connection, q: &query::Query, fits: bool) -> Result<usize> {
+        let sql = if fits {
             format!(
                 "SELECT count(*) FROM {} WHERE ({}) AND t.missing=0",
                 q.from(),
@@ -594,7 +645,7 @@ impl Library {
         };
         let count: i64 = db
             .prepare_cached(&sql)?
-            .query_row(rusqlite::params_from_iter(q.parameters), |r| r.get(0))?;
+            .query_row(rusqlite::params_from_iter(&q.parameters), |r| r.get(0))?;
         Ok(count as usize)
     }
 
@@ -615,28 +666,9 @@ impl Library {
         let need_art = playlist.cover.is_none();
         if let Some(expr) = &playlist.query {
             let q = query::compile(expr, chrono::Utc::now().timestamp())?;
-            if q.spread.is_none() && q.order != "random()" {
+            if !need_art || (q.spread.is_none() && q.order != "random()") {
                 let fits = fits_rule(db, &q)?;
-                let count_sql = if fits {
-                    format!(
-                        "SELECT count(*) FROM {} WHERE ({}) AND t.missing=0",
-                        q.from(),
-                        q.filter()
-                    )
-                } else {
-                    format!(
-                        "SELECT count(*) FROM (SELECT t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0",
-                        q.from(),
-                        q.filter(),
-                        q.order,
-                        q.limit
-                    )
-                };
-                let count: i64 = db
-                    .prepare_cached(&count_sql)?
-                    .query_row(rusqlite::params_from_iter(q.parameters.iter()), |r| {
-                        r.get(0)
-                    })?;
+                let count = Self::available_count_on(db, &q, fits)?;
                 let mut mosaic = Vec::new();
                 if need_art && count > 0 {
                     let art_sql = if fits {
@@ -670,38 +702,46 @@ impl Library {
                     }
                 }
                 let first = mosaic.first().cloned();
-                return Ok((count as usize, first, mosaic));
+                return Ok((count, first, mosaic));
             }
-            let tracks = {
-                let sql = format!(
-                    "SELECT t.data,t.rating,t.play_count,t.last_played,t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}",
-                    q.from(),
-                    q.filter(),
-                    q.order,
-                    q.limit
-                );
-                let mut stmt = db.prepare_cached(&sql)?;
-                let list: Vec<Track> = stmt
-                    .query_map(rusqlite::params_from_iter(q.parameters), Self::row_track)?
-                    .collect::<rusqlite::Result<_>>()?;
-                match q.spread {
-                    Some(field) => query::spread(list, field),
-                    None => list,
-                }
-            };
-            let mut count = 0usize;
+            // Count and artwork must come from the same random draw. Missing songs take
+            // their place in the spread just as they do before filtering a full playlist.
+            let extra = spread_columns(q.spread);
+            let sql = format!(
+                "SELECT t.missing,json_extract(t.data,'$.artwork'){extra} FROM {} WHERE ({}) ORDER BY {} LIMIT {}",
+                q.from(),
+                q.filter(),
+                q.order,
+                q.limit
+            );
+            let mut stmt = db.prepare_cached(&sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(&q.parameters))?;
+            let mut count = 0;
             let mut mosaic = Vec::new();
-            for t in tracks {
-                if t.missing {
-                    continue;
-                }
-                count += 1;
-                if need_art
-                    && mosaic.len() < 4
-                    && let Some(art) = t.artwork
+            let mut grouped = Vec::new();
+            while let Some(row) = rows.next()? {
+                let missing: bool = row.get(0)?;
+                count += usize::from(!missing);
+                let art = if missing {
+                    None
+                } else {
+                    row.get::<_, Option<String>>(1)?
+                };
+                if let Some(field) = q.spread {
+                    grouped.push((spread_row_key(row, field)?, art));
+                } else if mosaic.len() < 4
+                    && let Some(art) = art
                     && !mosaic.contains(&art)
                 {
                     mosaic.push(art);
+                }
+            }
+            for art in query::spread_by_key(grouped.into_iter()).flatten() {
+                if !mosaic.contains(&art) {
+                    mosaic.push(art);
+                    if mosaic.len() == 4 {
+                        break;
+                    }
                 }
             }
             let first = mosaic.first().cloned();
@@ -1744,6 +1784,99 @@ mod tests {
         db.delete_playlist("unknown").unwrap();
         assert_eq!(db.playlists().unwrap().len(), 1);
         assert_eq!(db.count().unwrap(), 3);
+    }
+
+    #[test]
+    fn shuffled_ids_use_only_grouping_columns_and_filter_after_the_draw() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Library::open(dir.path()).unwrap();
+        let mut tracks = Vec::new();
+        for (i, artist) in ["a", "A", "B", "B", "c", "c"].into_iter().enumerate() {
+            let track = Track {
+                id: i.to_string(),
+                path: format!("/{i}.wav"),
+                artist: artist.into(),
+                album_artist: (i % 2).to_string(),
+                album: (i / 3).to_string(),
+                genre: (i % 3).to_string(),
+                missing: i == 2,
+                ..Default::default()
+            };
+            db.upsert(&track).unwrap();
+            tracks.push(track);
+        }
+        // Make an unrelated field unreadable by the full Track decoder.
+        db.connection()
+            .unwrap()
+            .execute(
+                "UPDATE tracks SET data=json_set(data,'$.duration','invalid')",
+                [],
+            )
+            .unwrap();
+        for field in ["artist", "album", "genre"] {
+            let rule = format!("shuffle by {field}");
+            assert_eq!(db.search_ids(&rule).unwrap().len(), 6);
+            assert_eq!(db.available_ids(&rule).unwrap().len(), 5);
+            let mut draw = query::compile(&rule, 0).unwrap();
+            draw.order = "t.id".into();
+            draw.limit = 5;
+            let expected: Vec<_> = query::spread(tracks[..5].to_vec(), field)
+                .into_iter()
+                .filter(|t| !t.missing)
+                .map(|t| t.id)
+                .collect();
+            assert_eq!(db.spread_ids(&draw, field, true).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn shuffled_summaries_share_the_draw_and_respect_artist_grouping() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Library::open(dir.path()).unwrap();
+        for (i, artist) in ["", "", "Unknown artist", "B", "b", "Gone"]
+            .into_iter()
+            .enumerate()
+        {
+            let id = i.to_string();
+            db.upsert(&Track {
+                id: id.clone(),
+                path: format!("/{i}.wav"),
+                artist: artist.into(),
+                artwork: Some(id),
+                missing: i == 5,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let mut list = Playlist {
+            query: Some("shuffle by artist".into()),
+            ..Default::default()
+        };
+        let (count, first, mosaic) = db.playlist_summary(&list).unwrap();
+        assert_eq!(count, 5);
+        assert!(matches!(first.as_deref(), Some("0" | "1" | "2")));
+        assert_eq!(mosaic.first(), first.as_ref());
+        assert_eq!(mosaic.len(), 4);
+        for query in [
+            "shuffle",
+            "shuffle by artist",
+            "shuffle by album",
+            "shuffle by genre",
+        ] {
+            list.query = Some(format!("{query} limit 3"));
+            for _ in 0..10 {
+                let (count, first, mosaic) = db.playlist_summary(&list).unwrap();
+                assert!((2..=3).contains(&count));
+                assert_eq!(mosaic.len(), count);
+                assert_eq!(mosaic.first(), first.as_ref());
+                assert!(!mosaic.iter().any(|id| id == "5"));
+            }
+        }
+        list.cover = Some("custom".into());
+        list.query = Some("shuffle by artist".into());
+        assert_eq!(db.playlist_summary(&list).unwrap(), (5, None, vec![]));
+        list.query = Some("order by path desc limit 1".into());
+        assert_eq!(db.playlist_summary(&list).unwrap(), (0, None, vec![]));
     }
 
     #[test]
