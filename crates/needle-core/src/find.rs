@@ -10,7 +10,7 @@ use crate::{
     model::Track,
 };
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{
     collections::HashSet,
     path::PathBuf,
@@ -32,10 +32,28 @@ const VERSION: i64 = 1;
 
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS lyrics_text(track_id TEXT PRIMARY KEY, hash TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL);
+        "CREATE TABLE IF NOT EXISTS lyrics_text(track_id TEXT PRIMARY KEY, hash TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL, index_row INTEGER);
          CREATE VIRTUAL TABLE IF NOT EXISTS lyrics_fts USING fts5(text, track_id UNINDEXED, tokenize='trigram');
          CREATE TABLE IF NOT EXISTS recent_searches(kind TEXT NOT NULL, key TEXT NOT NULL, UNIQUE(kind,key));",
     )?;
+    let has_index_row = || -> rusqlite::Result<bool> {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('lyrics_text') WHERE name='index_row')",
+            [],
+            |row| row.get(0),
+        )
+    };
+    if !has_index_row()? {
+        let transaction = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+        // Another Needle may have opened the library since the first look.
+        if !has_index_row()? {
+            transaction.execute_batch(
+                "ALTER TABLE lyrics_text ADD COLUMN index_row INTEGER;
+                 UPDATE lyrics_text SET index_row=f.rowid FROM lyrics_fts f WHERE f.track_id=lyrics_text.track_id;",
+            )?;
+        }
+        transaction.commit()?;
+    }
     Ok(())
 }
 
@@ -121,17 +139,36 @@ impl Library {
         let text = lyrics.map(words_of).unwrap_or_default();
         let mut db = self.connection()?;
         let tx = db.transaction()?;
-        tx.execute("DELETE FROM lyrics_fts WHERE track_id=?", [&track.id])?;
-        tx.execute(
-            "INSERT INTO lyrics_text(track_id,hash,version,text) VALUES(?,?,?,?) ON CONFLICT(track_id) DO UPDATE SET hash=excluded.hash,version=excluded.version,text=excluded.text",
-            params![track.id, track.content_hash, VERSION, text],
-        )?;
+        // Finding an index row by its track id reads every row, so its number is kept.
+        let indexed: Option<Option<i64>> = tx
+            .query_row(
+                "SELECT index_row FROM lyrics_text WHERE track_id=? AND text<>''",
+                [&track.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(index_row) = indexed {
+            let removed = tx.execute(
+                "DELETE FROM lyrics_fts WHERE rowid=? AND track_id=?",
+                params![index_row, track.id],
+            )?;
+            // An older Needle wrote the row and did not keep its number.
+            if removed == 0 {
+                tx.execute("DELETE FROM lyrics_fts WHERE track_id=?", [&track.id])?;
+            }
+        }
+        let mut index_row = None;
         if !text.is_empty() {
             tx.execute(
                 "INSERT INTO lyrics_fts(text,track_id) VALUES(?,?)",
                 params![text, track.id],
             )?;
+            index_row = Some(tx.last_insert_rowid());
         }
+        tx.execute(
+            "INSERT INTO lyrics_text(track_id,hash,version,text,index_row) VALUES(?,?,?,?,?) ON CONFLICT(track_id) DO UPDATE SET hash=excluded.hash,version=excluded.version,text=excluded.text,index_row=excluded.index_row",
+            params![track.id, track.content_hash, VERSION, text, index_row],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -403,9 +440,24 @@ pub fn start_reading_lyrics(library: Library) {
         .spawn(move || {
             // Not while Needle starts and its first scan runs.
             std::thread::sleep(Duration::from_secs(20));
+            let watcher = library.connection();
+            let mut settled = None;
             loop {
+                // This number changes when any other connection saves: the same one means nothing new to read.
+                let saves: Option<i64> = watcher.as_ref().ok().and_then(|connection| {
+                    connection
+                        .query_row("PRAGMA data_version", [], |row| row.get(0))
+                        .ok()
+                });
+                if saves.is_some() && saves == settled {
+                    std::thread::sleep(Duration::from_secs(60));
+                    continue;
+                }
                 let pause = match library.read_lyrics(40) {
-                    Ok(0) => Duration::from_secs(60),
+                    Ok(0) => {
+                        settled = saves;
+                        Duration::from_secs(60)
+                    }
                     Ok(_) => Duration::from_millis(250),
                     Err(problem) => {
                         crate::logfile::warn(format!("Reading lyrics for search: {problem:#}"));
@@ -533,6 +585,89 @@ mod tests {
         assert_eq!(library.lyrics_unread(10).unwrap().len(), 1);
         // Two letters are too few to look for.
         assert!(library.lyric_matches("ha", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_older_needle_and_this_one_keep_one_lyrics_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let library = Library::open(&data).unwrap();
+        let tracks =
+            ["a", "b", "c"].map(|id| song(dir.path(), id, id, "Mara Quinn", "Harbor Lights", 0));
+        for track in &tracks {
+            library.upsert(track).unwrap();
+        }
+        // The tables as an older Needle left them, with index rows in an order of their own.
+        library
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE lyrics_text; DROP TABLE lyrics_fts;
+                 CREATE TABLE lyrics_text(track_id TEXT PRIMARY KEY, hash TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL);
+                 CREATE VIRTUAL TABLE lyrics_fts USING fts5(text, track_id UNINDEXED, tokenize='trigram');
+                 INSERT INTO lyrics_text VALUES('a','h-a',1,'slow heat'),('b','h-b',1,''),('c','h-c',1,'cold river');
+                 INSERT INTO lyrics_fts(rowid,text,track_id) VALUES(7,'cold river','c'),(9,'slow heat','a');",
+            )
+            .unwrap();
+        drop(library);
+        let library = Library::open(&data).unwrap();
+        assert!(library.lyrics_unread(10).unwrap().is_empty());
+        let index = || -> Vec<(i64, String, String)> {
+            let connection = library.connection().unwrap();
+            let mut statement = connection
+                .prepare(
+                    "SELECT coalesce(l.index_row,0),f.track_id,f.text FROM lyrics_fts f
+                     JOIN lyrics_text l ON l.track_id=f.track_id ORDER BY f.track_id",
+                )
+                .unwrap();
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let row = |number: i64, id: &str, text: &str| (number, id.to_string(), text.to_string());
+        assert_eq!(
+            index(),
+            [row(9, "a", "slow heat"), row(7, "c", "cold river")]
+        );
+        let keep = |track: &Track, words: &str| {
+            let lyrics = Lyrics {
+                lines: vec![],
+                plain: words.into(),
+                instrumental: false,
+                source: crate::media::LyricsSource::Lrclib,
+                provider: String::new(),
+            };
+            library.keep_lyrics(track, Some(&lyrics)).unwrap();
+        };
+        keep(&tracks[0], "warm rain");
+        keep(&tracks[1], "warm rain too");
+        library.keep_lyrics(&tracks[2], None).unwrap();
+        assert_eq!(
+            index(),
+            [row(8, "a", "warm rain"), row(9, "b", "warm rain too")]
+        );
+        // An older Needle reads "a" again, so its number now belongs to another song or to none.
+        library
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "DELETE FROM lyrics_fts WHERE track_id IN ('a','b');
+                 INSERT INTO lyrics_fts(rowid,text,track_id) VALUES(8,'warm rain too','b'),(9,'early frost','a');
+                 UPDATE lyrics_text SET text='early frost' WHERE track_id='a';",
+            )
+            .unwrap();
+        keep(&tracks[0], "late sun");
+        assert_eq!(
+            index(),
+            [row(9, "a", "late sun"), row(9, "b", "warm rain too")]
+        );
+        keep(&tracks[1], "north wind");
+        let words = |query: &str| library.lyric_matches(query, 5).unwrap().len();
+        assert_eq!(words("late sun"), 1);
+        assert_eq!(words("north wind"), 1);
+        assert_eq!(words("warm rain") + words("early frost"), 0);
     }
 
     #[test]
