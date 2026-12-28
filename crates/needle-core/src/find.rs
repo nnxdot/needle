@@ -125,8 +125,10 @@ fn closeness(name: &str, query: &str) -> u32 {
 #[derive(Default)]
 struct Matches {
     any: bool,
-    /// The play count and id of each that is not missing, in the order the rule gives.
-    songs: Vec<(i64, String)>,
+    count: usize,
+    limit: usize,
+    // The least played and latest in rule order is the first to be evicted.
+    songs: std::collections::BinaryHeap<(std::cmp::Reverse<i64>, usize, String)>,
     /// The song whose title answers the search most closely: how closely, its plays, and its id.
     best: Option<(u32, i64, String)>,
 }
@@ -137,7 +139,15 @@ impl Matches {
         if missing {
             return;
         }
-        self.songs.push((plays, id.into()));
+        let rank = std::cmp::Reverse(plays);
+        if self.songs.len() < self.limit {
+            self.songs.push((rank, self.count, id.into()));
+        } else if let Some(mut worst) = self.songs.peek_mut()
+            && rank < worst.0
+        {
+            *worst = (rank, self.count, id.into());
+        }
+        self.count += 1;
         let close = closeness(title, words);
         let best = self.best.as_ref().map(|best| (best.0, best.1));
         if close > 0 && best.is_none_or(|best| (close, plays) >= best) {
@@ -410,13 +420,16 @@ impl Library {
             return Ok(Some(Found::default()));
         }
         let words = query.to_lowercase();
-        let Some(mut matches) = self.matches(query, &words, &wanted)? else {
+        let Some(matches) = self.matches(query, &words, limit, &wanted)? else {
             return Ok(None);
         };
         // The most played first, then the order the rule gives.
-        matches.songs.sort_by_key(|song| std::cmp::Reverse(song.0));
-        let song_count = matches.songs.len();
-        let shown = matches.songs.into_iter().take(limit).map(|song| song.1);
+        let song_count = matches.count;
+        let shown = matches
+            .songs
+            .into_sorted_vec()
+            .into_iter()
+            .map(|song| song.2);
         let songs = self.tracks_by_ids(&shown.collect::<Vec<_>>())?;
         let lyrics = || -> Result<_> {
             let lyrics = self.lyric_matches(query, limit)?;
@@ -493,9 +506,13 @@ impl Library {
         &self,
         query: &str,
         words: &str,
+        limit: usize,
         wanted: &impl Fn() -> bool,
     ) -> Result<Option<Matches>> {
-        let mut matches = Matches::default();
+        let mut matches = Matches {
+            limit,
+            ..Default::default()
+        };
         let rule = crate::query::compile(query, chrono::Utc::now().timestamp())?;
         if rule.spread.is_some() {
             for t in self.search(query)? {
@@ -515,7 +532,7 @@ impl Library {
         while let Some(row) = rows.next()? {
             let (id, title) = (row.get_ref(0)?.as_str()?, row.get_ref(1)?.as_str()?);
             matches.add(words, id, title, row.get(2)?, row.get(3)?);
-            if matches.songs.len() % 1000 == 999 && !wanted() {
+            if matches.count % 1000 == 999 && !wanted() {
                 return Ok(None);
             }
         }
@@ -610,6 +627,28 @@ mod tests {
             play_count: plays,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn bounded_song_matches_keep_first_rows_and_last_best_tie() {
+        let mut matches = Matches {
+            limit: 2,
+            ..Default::default()
+        };
+        for (i, plays) in [0, 3, 3, 3, 10].into_iter().enumerate() {
+            matches.add("hit", &i.to_string(), "hit", plays, i == 4);
+        }
+        assert_eq!(matches.count, 4);
+        assert_eq!(matches.best.unwrap().2, "3");
+        assert_eq!(
+            matches
+                .songs
+                .into_sorted_vec()
+                .into_iter()
+                .map(|r| r.2)
+                .collect::<Vec<_>>(),
+            ["1", "2"]
+        );
     }
 
     #[test]
