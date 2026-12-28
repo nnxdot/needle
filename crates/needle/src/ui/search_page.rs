@@ -469,8 +469,16 @@ impl AppView {
             return;
         }
         self.tracks = match (&self.found, self.search_tab) {
-            (Some(found), SearchTab::All) => found.songs.iter().take(SONGS).cloned().collect(),
-            (Some(found), SearchTab::Songs) => found.songs.clone(),
+            (Some(found), SearchTab::All) => found
+                .songs
+                .iter()
+                .take(SONGS)
+                .cloned()
+                .map(Into::into)
+                .collect(),
+            (Some(found), SearchTab::Songs) => {
+                found.songs.iter().cloned().map(Into::into).collect()
+            }
             _ => vec![],
         };
         self.tracks_changed();

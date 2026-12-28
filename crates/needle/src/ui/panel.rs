@@ -334,7 +334,7 @@ impl AppView {
     /// The Details tab, `width` the width inside the pane.
     fn details(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        let selected = self.selected_tracks();
+        let selected: Vec<_> = self.selected_rows().collect();
         if selected.len() > 1 {
             let duration: f64 = selected.iter().map(|t| t.duration).sum();
             let count = selected.len();
@@ -367,7 +367,7 @@ impl AppView {
                                 .icon(icon("play"))
                                 .label("Play")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    let selected = this.selected_tracks();
+                                    let selected = this.selected_shared();
                                     let reason = this.reason(cx);
                                     this.play_tracks(selected, &reason);
                                 })),
@@ -378,7 +378,7 @@ impl AppView {
                                 .icon(icon("queue"))
                                 .label("Add to queue")
                                 .on_click(cx.listener(|this, _, _, _| {
-                                    let selected = this.selected_tracks();
+                                    let selected = this.selected_shared();
                                     this.enqueue(selected);
                                 })),
                         ),

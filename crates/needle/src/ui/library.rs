@@ -510,7 +510,7 @@ impl AppView {
             || matches!(self.page, Page::Artist(_)) && !self.groups.is_empty())
             && self.query_error.is_none();
         let album_art = if let Page::Album { .. } = &self.page {
-            self.tracks.first().cloned()
+            self.tracks.first().map(|t| (**t).clone())
         } else {
             source_page
                 .as_ref()
@@ -605,7 +605,7 @@ impl AppView {
                     .iter()
                     .all(|t| t.is_streamed() && !needle_core::sources::is_stream_only(t))
             {
-                let kept = self.tracks.iter().all(needle_core::sources::is_kept);
+                let kept = self.tracks.iter().all(|t| needle_core::sources::is_kept(t));
                 let ids: Vec<String> = self.tracks.iter().map(|t| t.id.clone()).collect();
                 acts.push(
                     self.round_pill(
@@ -995,7 +995,7 @@ impl AppView {
                             .shadow(shadow.clone())
                             .child(self.playlist_cover_rounded(
                                 list.cover.as_deref(),
-                                &self.tracks,
+                                self.tracks.iter().map(|t| &**t),
                                 cover_size,
                                 radius,
                                 cx,
@@ -1257,7 +1257,7 @@ impl AppView {
             .artwork_rows
             .iter()
             .flat_map(|(_, rows)| rows)
-            .filter_map(|&row| self.tracks.get(row))
+            .filter_map(|&row| self.tracks.get(row).map(|t| &**t))
             .collect()
     }
 
@@ -1556,17 +1556,10 @@ impl AppView {
         let name = self.search_text(cx);
         let rule = (!rule.trim().is_empty()).then_some(rule);
         // The songs shown (or selected) too, for when it is made a playlist of picked songs.
-        let ids = {
-            let selected = self.selected_tracks();
-            if selected.len() > 1 {
-                selected
-            } else {
-                self.tracks.clone()
-            }
-            .into_iter()
-            .map(|t| t.id)
-            .collect()
-        };
+        let mut ids: Vec<_> = self.selected_rows().map(|t| t.id.clone()).collect();
+        if ids.len() <= 1 {
+            ids = self.tracks.iter().map(|t| t.id.clone()).collect();
+        }
         self.open_playlist_editor(None, ids, rule, window, cx);
         if let Some(editor) = &self.editor
             && !name.is_empty()
@@ -2912,7 +2905,7 @@ fn album_sleeve_fits(width: f32, title: &str, side: f32) -> bool {
     space >= 320. && title_size(title, 44., space) >= 32.
 }
 
-fn album_rows(tracks: &[needle_core::model::Track], newest: bool) -> Vec<usize> {
+fn album_rows(tracks: &[needle_core::model::SharedTrack], newest: bool) -> Vec<usize> {
     let mut rows: Vec<_> = if newest {
         (0..tracks.len()).collect()
     } else {
@@ -3029,7 +3022,10 @@ mod cover_grid_tests {
             track("Three", "D", 2),
             track("Four", "B", 3),
             track("", "A", 8),
-        ];
+        ]
+        .into_iter()
+        .map(needle_core::model::SharedTrack::from)
+        .collect::<Vec<_>>();
         rows[3].artwork = None;
         assert_eq!(super::album_rows(&rows, false), vec![0, 1, 4]);
         assert_eq!(super::album_rows(&rows, true), vec![2, 1, 4, 3]);
