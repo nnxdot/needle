@@ -1072,19 +1072,18 @@ impl Library {
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         );
-        // Three targeted branches: `artist` and `album_artist` scan their compact indexes, and
-        // `json_extract(data,'$.artists')` uses the partial index `tracks_has_artists` so rows
-        // without a multi-artist JSON array never parse `data`.
+        // Three small indexes find the songs first, so only the songs found are read from the table.
         let mut stmt = db.prepare_cached(
             "SELECT id, artist, album_artist, album, json_extract(data,'$.artists') FROM tracks
-             WHERE artist LIKE ?1 ESCAPE '\\'
-             UNION
-             SELECT id, artist, album_artist, album, json_extract(data,'$.artists') FROM tracks
-             WHERE album_artist LIKE ?1 ESCAPE '\\'
-             UNION
-             SELECT id, artist, album_artist, album, json_extract(data,'$.artists') FROM tracks
-             WHERE json_extract(data,'$.artists') IS NOT NULL
-               AND json_extract(data,'$.artists') LIKE ?1 ESCAPE '\\'",
+             WHERE rowid IN (
+                SELECT rowid FROM tracks INDEXED BY tracks_artist WHERE artist LIKE ?1 ESCAPE '\\'
+                UNION ALL
+                SELECT rowid FROM tracks INDEXED BY tracks_album WHERE album_artist LIKE ?1 ESCAPE '\\'
+                UNION ALL
+                SELECT rowid FROM tracks INDEXED BY tracks_has_artists
+                WHERE json_extract(data,'$.artists') IS NOT NULL
+                  AND json_extract(data,'$.artists') LIKE ?1 ESCAPE '\\')
+             ORDER BY id",
         )?;
         let rows: Vec<(Credited, Option<String>)> = stmt
             .query_map([pattern], |r| {
