@@ -4,7 +4,7 @@
 //! rest come one at a time with a short gap.
 use crate::database::Library;
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -45,13 +45,14 @@ pub fn add(library: &Library, covers: Vec<Job>, front: bool, told: Arc<dyn Fn() 
     let start = with(|line| {
         line.library = Some(library.clone());
         line.told = Some(told);
+        let mut waiting: HashSet<String> = line
+            .front
+            .iter()
+            .chain(line.back.iter())
+            .map(|job| job.0.clone())
+            .collect();
         for job in covers {
-            if line
-                .front
-                .iter()
-                .chain(line.back.iter())
-                .any(|j| j.0 == job.0)
-            {
+            if !waiting.insert(job.0.clone()) {
                 continue;
             }
             if front {

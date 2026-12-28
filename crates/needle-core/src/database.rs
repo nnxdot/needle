@@ -881,6 +881,19 @@ impl Library {
         transaction.commit()?;
         Ok(())
     }
+    /// One cover for the songs that share it, in one save that writes nothing else of them.
+    pub(crate) fn set_artwork(&self, ids: &[&str], artwork: &str) -> Result<usize> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut changed = 0;
+        for id in ids {
+            changed += transaction
+                .prepare_cached("UPDATE tracks SET data=json_set(data,'$.artwork',?1) WHERE id=?2")?
+                .execute([artwork, id])?;
+        }
+        transaction.commit()?;
+        Ok(changed)
+    }
     /// Which of these ids are songs of the library.
     pub fn known_ids(&self, ids: &[String]) -> Result<HashSet<String>> {
         let connection = self.connection()?;
@@ -1547,6 +1560,35 @@ pub fn canonical_root(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_cover_is_all_that_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = Library::open(directory.path()).unwrap();
+        for id in ["a", "b", "c"] {
+            let track = Track {
+                id: id.into(),
+                path: format!("/{id}.flac"),
+                title: format!("Song {id}"),
+                rating: 3,
+                ..Default::default()
+            };
+            library.upsert(&track).unwrap();
+        }
+        let before = library.track("a").unwrap().unwrap();
+        let given = library.set_artwork(&["a", "c", "not here"], "/covers/it's.img");
+        assert_eq!(given.unwrap(), 2);
+        let expected = Track {
+            artwork: Some("/covers/it's.img".into()),
+            ..before
+        };
+        assert_eq!(library.track("a").unwrap().unwrap(), expected);
+        assert_eq!(library.track("b").unwrap().unwrap().artwork, None);
+        assert_eq!(
+            library.track("c").unwrap().unwrap().artwork,
+            expected.artwork
+        );
+    }
 
     #[test]
     fn a_long_job_lets_a_waiting_heart_in() {
