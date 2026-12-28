@@ -342,7 +342,7 @@ impl AppView {
 
     /// The playing song's look.
     pub(super) fn now_look(&mut self) -> Option<Look> {
-        let path = self.shown_item()?.track.artwork?;
+        let path = self.shown_item()?.track.artwork.clone()?;
         self.look(&path)
     }
 
@@ -420,7 +420,7 @@ impl AppView {
             .music_colors
             .then(|| {
                 self.page_art()
-                    .or_else(|| self.shown_item().and_then(|c| c.track.artwork))
+                    .or_else(|| self.shown_item().and_then(|c| c.track.artwork.clone()))
             })
             .flatten();
         let blur = path
@@ -653,7 +653,7 @@ impl AppView {
             .music_colors
             .then(|| {
                 self.page_art()
-                    .or_else(|| shown.and_then(|c| c.track.artwork))
+                    .or_else(|| shown.and_then(|c| c.track.artwork.clone()))
             })
             .flatten();
         let blur = path
@@ -784,7 +784,7 @@ impl AppView {
         let playing = self
             .settings
             .music_colors
-            .then(|| shown.and_then(|c| c.track.artwork))
+            .then(|| shown.and_then(|c| c.track.artwork.clone()))
             .flatten();
         let (path, height, strength) = match &self.page {
             // The artist's picture is the top of their page, and scrolls with it: a glow that

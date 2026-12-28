@@ -298,7 +298,7 @@ fn taps_after_previous_while_a_source_song_and_a_video_load() {
             ..Default::default()
         };
         QueueItem {
-            track,
+            track: track.into(),
             reason: "test".into(),
         }
     };

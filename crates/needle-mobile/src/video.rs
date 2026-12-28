@@ -206,7 +206,7 @@ pub trait ClockListener: Send + Sync {
 pub(crate) fn picture_item(
     state: &needle_core::audio::PlaybackState,
 ) -> Option<needle_core::model::Track> {
-    let current = state.current.as_ref().map(|c| &c.track);
+    let current = state.current.as_ref().map(|c| &*c.track);
     current
         .filter(|t| video::is_video(t))
         .or(state.switch_other.as_ref().filter(|t| video::is_video(t)))
@@ -303,7 +303,7 @@ impl Needle {
         let items: Vec<QueueItem> = videos
             .iter()
             .map(|v| QueueItem {
-                track: core::video_track(&v.to_core()),
+                track: core::video_track(&v.to_core()).into(),
                 reason: "From a music source".into(),
             })
             .collect();
@@ -405,7 +405,7 @@ impl Needle {
     pub fn picture_state(&self, ready: bool) {
         let state = self.player.state();
         let into = state.switch_other.filter(video::is_video);
-        if let Some(track) = into.or(state.current.map(|c| c.track)) {
+        if let Some(track) = into.or(state.current.map(|c| c.track.into_track())) {
             video::set_picture_state(&track.id, ready);
         }
     }

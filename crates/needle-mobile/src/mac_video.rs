@@ -20,7 +20,7 @@ impl Needle {
     /// "blending", switch_picture: PictureLink | null }` (the core's types).
     pub fn playing_video_json(&self) -> Result<String> {
         let state = self.player.state();
-        let track = state.current.as_ref().map(|c| &c.track);
+        let track = state.current.as_ref().map(|c| &*c.track);
         let other = track.and_then(video::other_version).map(|o| {
             json!({
                 "is_video": video::is_video(&o),
@@ -52,7 +52,7 @@ impl Needle {
         let items: Vec<QueueItem> = videos
             .iter()
             .map(|v| QueueItem {
-                track: core::video_track(v),
+                track: core::video_track(v).into(),
                 reason: "From a music source".into(),
             })
             .collect();

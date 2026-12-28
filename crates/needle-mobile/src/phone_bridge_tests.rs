@@ -319,7 +319,7 @@ fn songs_carry_their_source_ids() {
     {
         // The Mac's song up next: the same ids, the video sign, the song's title to show.
         let entry = crate::mac::queue_entry(&QueueItem {
-            track: video.clone(),
+            track: video.clone().into(),
             reason: String::new(),
         });
         assert!(entry.is_video);
@@ -332,7 +332,7 @@ fn songs_carry_their_source_ids() {
             entry.shown_title
         );
         let entry = crate::mac::queue_entry(&QueueItem {
-            track: track.clone(),
+            track: track.clone().into(),
             reason: String::new(),
         });
         assert!(!entry.is_video);
@@ -472,7 +472,7 @@ fn songs_carry_their_cover_link() {
     #[cfg(feature = "desktop")]
     {
         let entry = crate::mac::queue_entry(&QueueItem {
-            track: video.clone(),
+            track: video.clone().into(),
             reason: String::new(),
         });
         assert_eq!(entry.cover_url, "https://covers.example/c1.jpg");
@@ -561,7 +561,7 @@ fn a_switchs_video_picture_can_be_renewed() {
     let state = |current: &needle_core::model::Track, other: Option<&needle_core::model::Track>| {
         PlaybackState {
             current: Some(QueueItem {
-                track: current.clone(),
+                track: current.clone().into(),
                 reason: String::new(),
             }),
             switch_other: other.cloned(),
@@ -681,7 +681,7 @@ fn the_other_versions_picture_is_there_after_get_ready() {
     // Before any press, a fresh link is for the playing song's video.
     let state = PlaybackState {
         current: Some(QueueItem {
-            track: track.clone(),
+            track: track.clone().into(),
             reason: String::new(),
         }),
         ..Default::default()
@@ -1087,7 +1087,7 @@ fn a_streamed_songs_tags_come_from_the_queue() {
     let song = core::song_track(&fake.song("t1"));
     let later = core::song_track(&fake.song("t2"));
     let item = |t: &needle_core::model::Track| QueueItem {
-        track: t.clone(),
+        track: t.clone().into(),
         reason: String::new(),
     };
     let state = PlaybackState {

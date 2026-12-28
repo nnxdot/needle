@@ -143,7 +143,7 @@ fn items(library: &Library, ids: Vec<String>) -> Vec<QueueItem> {
         .unwrap_or_default()
         .into_iter()
         .map(|track| QueueItem {
-            track,
+            track: track.into(),
             reason: "From a plugin".into(),
         })
         .collect()
@@ -260,7 +260,9 @@ pub(crate) fn follow_playback(
             let id = state.current.as_ref().map(|c| c.track.id.clone());
             if id != song {
                 if let Some(current) = &state.current {
-                    host.send(PluginEvent::TrackStarted(Box::new(current.track.clone())));
+                    host.send(PluginEvent::TrackStarted(Box::new(
+                        (*current.track).clone(),
+                    )));
                 }
                 song = id;
                 playing = state.playing;
@@ -468,7 +470,7 @@ impl Needle {
             .iter()
             .cloned()
             .map(|track| QueueItem {
-                track,
+                track: track.into(),
                 reason: "From your server".into(),
             })
             .collect();

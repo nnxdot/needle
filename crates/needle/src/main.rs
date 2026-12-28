@@ -270,7 +270,7 @@ fn run() -> Result<()> {
                 .context("Track was not imported")?;
             let player = audio::Player::new(library);
             player.send(audio::Command::Play(vec![audio::QueueItem {
-                track,
+                track: track.into(),
                 reason: "Selected from command line".into(),
             }]));
             std::thread::sleep(std::time::Duration::from_millis(500));

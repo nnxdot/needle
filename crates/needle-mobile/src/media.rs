@@ -118,7 +118,7 @@ pub(crate) fn queued_track(state: &needle_core::audio::PlaybackState, id: &str) 
         .iter()
         .chain(state.queue.iter())
         .find(|i| i.track.id == id)
-        .map(|i| i.track.clone())
+        .map(|i| (*i.track).clone())
 }
 
 fn line(l: CoreLine) -> LyricLine {

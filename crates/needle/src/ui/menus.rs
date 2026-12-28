@@ -847,7 +847,7 @@ impl AppView {
                     let items: Vec<_> = tracks
                         .into_iter()
                         .map(|track| needle_core::audio::QueueItem {
-                            track,
+                            track: track.into(),
                             reason: reason.clone(),
                         })
                         .collect();

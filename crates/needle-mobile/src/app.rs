@@ -91,7 +91,7 @@ impl Needle {
         };
         let song = Song::from(&track);
         self.player.send(Command::Play(vec![QueueItem {
-            track,
+            track: track.into(),
             reason: "Opened".into(),
         }]));
         Ok(Some(song))

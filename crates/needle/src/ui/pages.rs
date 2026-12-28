@@ -1986,7 +1986,7 @@ impl AppView {
             cx,
         );
         // A preview of the card with the song that is playing (or an example).
-        let track = self.playback.current.as_ref().map(|c| c.track.clone());
+        let track = self.playback.current.as_ref().map(|c| (*c.track).clone());
         let (song, artist, album) = match &track {
             Some(t) => (
                 t.title.clone(),

@@ -516,7 +516,7 @@ impl Worker {
             return None;
         }
         let (heard, ring) = self.heard_now()?;
-        (heard == active.track.id).then(|| (active.track.clone(), ring))
+        (heard == active.track.id).then(|| ((*active.track).clone(), ring))
     }
 
     /// Each tick: what the check found goes into the pair's map; the check starts for a video
@@ -662,7 +662,7 @@ impl Worker {
             .queue
             .active
             .as_ref()
-            .map(|a| &a.track)
+            .map(|a| &*a.track)
             .filter(|t| t.id == video_id)
             .or_else(|| self.clock.left_behind.get(video_id))
             .cloned()

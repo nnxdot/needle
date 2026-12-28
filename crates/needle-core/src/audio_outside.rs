@@ -223,7 +223,7 @@ impl Worker {
             self.start_outside(item, stream, start);
         } else {
             self.outside.waiting = Some(Waiting {
-                id: item.track.id,
+                id: item.track.id.clone(),
                 stream,
                 start,
             });
@@ -831,7 +831,7 @@ mod tests {
                 .collect()
         }
         fn current(&self) -> Option<String> {
-            self.state().current.map(|c| c.track.id)
+            self.state().current.map(|c| c.track.id.clone())
         }
         /// Tick until the fake player plays `id`, moving its clock on meanwhile.
         fn until_outside(&mut self, fake: &FakePlayer, id: &str) {

@@ -94,7 +94,7 @@ impl AppView {
                         .into_iter()
                         .filter(|t| !t.missing)
                         .map(|track| QueueItem {
-                            track,
+                            track: track.into(),
                             reason: reason.clone(),
                         })
                         .collect(),

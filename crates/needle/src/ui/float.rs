@@ -92,7 +92,7 @@ impl AppView {
 
     /// Favorite the song playing, or take it back out of favorites.
     pub(super) fn toggle_favorite_playing(&mut self) {
-        let Some(track) = self.playback.current.as_ref().map(|i| i.track.clone()) else {
+        let Some(track) = self.playback.current.as_ref().map(|i| (*i.track).clone()) else {
             return;
         };
         let rating = self
@@ -238,7 +238,7 @@ impl Render for FloatView {
             material,
             Material::Mica | Material::Acrylic | Material::Clear
         );
-        let track = current.as_ref().map(|c| &c.track);
+        let track = current.as_ref().map(|c| &*c.track);
         let progress = track
             .filter(|t| t.duration > 0.)
             .map_or(0., |t| (position / t.duration).clamp(0., 1.)) as f32;

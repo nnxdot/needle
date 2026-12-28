@@ -304,7 +304,7 @@ impl Tools<'_> {
                 let items: Vec<QueueItem> = tracks
                     .into_iter()
                     .map(|track| QueueItem {
-                        track,
+                        track: track.into(),
                         reason: reason.clone(),
                     })
                     .collect();
@@ -324,14 +324,14 @@ impl Tools<'_> {
                         .player
                         .state()
                         .current
-                        .map(|c| c.track.id)
+                        .map(|c| c.track.id.clone())
                         .context("Nothing plays: give a song_id")?,
                 };
                 let on = args["on"].as_bool().unwrap_or(true);
                 let rating = if on { 5 } else { 0 };
                 let track = self.library.track(&id)?.context("No song with that id")?;
                 self.library.rate(&id, rating)?;
-                self.player.send(Command::Rated(id, rating));
+                self.player.send(Command::Rated(vec![id], rating));
                 (self.changed)();
                 Ok(json!({"song": song(&track), "favorite": on}))
             }
@@ -380,7 +380,7 @@ impl Tools<'_> {
                         .player
                         .state()
                         .current
-                        .map(|c| c.track)
+                        .map(|c| c.track.into_track())
                         .context("Nothing plays: give a song_id")?,
                 };
                 let online = self.library.settings().map(|s| s.online_media).unwrap_or(false);

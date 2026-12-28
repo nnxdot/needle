@@ -1016,7 +1016,7 @@ impl AppView {
                         playlist_tracks(&page)
                             .into_iter()
                             .map(|track| needle_core::audio::QueueItem {
-                                track,
+                                track: track.into(),
                                 reason: reason.clone(),
                             })
                             .collect()
@@ -1077,7 +1077,7 @@ impl AppView {
         let items: Vec<QueueItem> = songs
             .iter()
             .map(|song| QueueItem {
-                track: track_of(song),
+                track: track_of(song).into(),
                 reason: reason.to_string(),
             })
             .collect();

@@ -133,7 +133,7 @@ impl Needle {
         let items: Vec<QueueItem> = songs
             .iter()
             .map(|song| QueueItem {
-                track: core::song_track(song),
+                track: core::song_track(song).into(),
                 reason: "From a music source".into(),
             })
             .collect();

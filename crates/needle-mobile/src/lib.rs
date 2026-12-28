@@ -1331,7 +1331,7 @@ impl Needle {
                 // A video of a song shows the song's stars (one heart for both); read from the
                 // library off this thread, so this read never waits on it.
                 rating: self.playing_rating(&q.track),
-                ..Song::from(&q.track)
+                ..Song::from(&*q.track)
             }),
             playing: state.playing,
             position: state.position,
@@ -1438,7 +1438,7 @@ impl Needle {
             .playlist_tracks_now(&self.library, id)?
             .into_iter()
             .map(|track| QueueItem {
-                track,
+                track: track.into(),
                 reason: reason.into(),
             })
             .collect())
@@ -1451,7 +1451,7 @@ impl Needle {
             .into_iter()
             .filter(|t| !t.missing)
             .map(|track| QueueItem {
-                track,
+                track: track.into(),
                 reason: "Chosen on the phone".into(),
             })
             .collect())

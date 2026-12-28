@@ -311,7 +311,7 @@ mod tests {
             .unwrap();
         let player = Player::new(library);
         player.send(Command::Play(vec![QueueItem {
-            track,
+            track: track.into(),
             reason: String::new(),
         }]));
         let heard = |h: &std::sync::Arc<std::sync::atomic::AtomicUsize>| {
@@ -384,7 +384,7 @@ mod tests {
         library.save_settings(&settings).unwrap();
         let player = Player::new(library);
         player.send(Command::Play(vec![QueueItem {
-            track,
+            track: track.into(),
             reason: String::new(),
         }]));
         let start = std::time::Instant::now();

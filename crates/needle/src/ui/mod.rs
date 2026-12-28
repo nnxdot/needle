@@ -3289,7 +3289,7 @@ impl AppView {
     /// The item the Details panel shows and acts on (`details_item`), with the file type the
     /// core found for it once it plays (a source's song knows it only from its link).
     pub(super) fn details_track(&self) -> Option<Track> {
-        let playing = self.playback.current.as_ref().map(|c| &c.track);
+        let playing = self.playback.current.as_ref().map(|c| &*c.track);
         let mut track = details_item(
             self.focused.as_ref(),
             &self.selection.ids,
@@ -3579,7 +3579,7 @@ impl AppView {
                 let items = tracks
                     .into_iter()
                     .map(|track| QueueItem {
-                        track,
+                        track: track.into(),
                         reason: reason.clone(),
                     })
                     .collect();
@@ -3603,7 +3603,7 @@ impl AppView {
             let items = tracks
                 .into_iter()
                 .map(|track| QueueItem {
-                    track,
+                    track: track.into(),
                     reason: reason.clone(),
                 })
                 .collect();
@@ -3647,7 +3647,7 @@ impl AppView {
             .into_iter()
             .filter(|t| !t.missing)
             .map(|track| QueueItem {
-                track,
+                track: track.into(),
                 reason: reason.into(),
             })
             .collect();
@@ -3659,7 +3659,7 @@ impl AppView {
             .into_iter()
             .filter(|t| !t.missing)
             .map(|track| QueueItem {
-                track,
+                track: track.into(),
                 reason: "Added to the queue by you".into(),
             })
             .collect();
@@ -3678,7 +3678,7 @@ impl AppView {
             .into_iter()
             .filter(|t| !t.missing)
             .map(|track| QueueItem {
-                track,
+                track: track.into(),
                 reason: "Chosen to play next by you".into(),
             })
             .collect();
@@ -3739,7 +3739,7 @@ impl AppView {
                 track.rating = rating;
             }
             // The player's copies too: the Details panel shows the playing song from them.
-            self.player.send(Command::Rated(id.clone(), rating));
+            self.player.send(Command::Rated(vec![id.clone()], rating));
         }
     }
 

@@ -319,7 +319,7 @@ impl AppView {
     pub(super) fn stems_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let busy = self.stems.job.is_some() || self.stems.removing;
-        let track = self.playback.current.as_ref().map(|c| &c.track);
+        let track = self.playback.current.as_ref().map(|c| &*c.track);
         let (model, used) = self.stems.usage.unwrap_or_default();
         let status = if self.stems.removing {
             "Deleting…".to_owned()

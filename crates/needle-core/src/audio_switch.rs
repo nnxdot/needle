@@ -348,7 +348,7 @@ impl Worker {
             .queue
             .active
             .as_ref()
-            .map(|i| &i.track)
+            .map(|i| &*i.track)
             .filter(|t| t.id == from)
             .or_else(|| self.clock.left_behind.get(from))?
             .clone();
@@ -410,7 +410,7 @@ impl Worker {
             .left_behind
             .get(&switching.from)
             .cloned()
-            .or_else(|| self.queue.active.as_ref().map(|i| i.track.clone()));
+            .or_else(|| self.queue.active.as_ref().map(|i| (*i.track).clone()));
         let start = match (switching.start, from) {
             (Start::Same(_), _) => Start::Same(position),
             (Start::Beginning, _) => Start::Beginning,
@@ -523,7 +523,7 @@ impl Worker {
                     &paused.prepared,
                     paused.rate,
                 );
-                let _ = self.switch_in_place(&paused.active, other, start, None);
+                let _ = self.switch_in_place(&paused.active, other.into_track(), start, None);
             }
         }
     }
@@ -729,7 +729,7 @@ impl Worker {
             .left_behind
             .get(&switching.from)
             .cloned()
-            .or_else(|| self.queue.active.as_ref().map(|i| i.track.clone()));
+            .or_else(|| self.queue.active.as_ref().map(|i| (*i.track).clone()));
         if let Some(left) = &left {
             // Never a 0 total: an unknown length is the heard version's until the stream says.
             if other.track.duration <= 0. && left.duration > 0. {
@@ -889,7 +889,10 @@ impl Worker {
     /// The switch's state and the version it goes to, for the apps.
     pub(super) fn switch_now(&self) -> (SwitchState, Option<Track>) {
         if let Some(paused) = &self.switch.paused {
-            return (SwitchState::GettingReady, Some(paused.other.track.clone()));
+            return (
+                SwitchState::GettingReady,
+                Some((*paused.other.track).clone()),
+            );
         }
         let Some(switching) = &self.switch.switching else {
             return (SwitchState::None, None);
@@ -905,7 +908,7 @@ impl Worker {
         } else {
             SwitchState::GettingReady
         };
-        (state, Some(switching.other.track.clone()))
+        (state, Some((*switching.other.track).clone()))
     }
 
     /// Get the playing item's other version's link ready (one request per playing item).
@@ -1163,7 +1166,7 @@ mod tests {
             let (song, video) = pair_items_as(n, 30.);
             s.rig.run(Command::PlayAt(vec![song.clone()], 0));
             until_active(s, &song.track.id);
-            (song.track.id, video.track.id)
+            (song.track.id.clone(), video.track.id.clone())
         };
         let none = |_: &mut Setup, _: Duration| {};
         // Ready, and slow to get ready (2 s for the link).
@@ -2290,7 +2293,7 @@ mod tests {
                 fresh.catalogue.as_mut().unwrap().song_id.clear();
                 s.rig.run(Command::PlayAt(
                     vec![QueueItem {
-                        track: fresh,
+                        track: fresh.into(),
                         reason: "Search".into(),
                     }],
                     0,
@@ -2593,7 +2596,7 @@ mod tests {
         assert!(s.rig.worker.switch.switching.is_none());
         tick_for(&mut s, 100);
         assert_eq!(
-            s.rig.state().current.map(|c| c.track.id).as_deref(),
+            s.rig.state().current.map(|c| c.track.id.clone()).as_deref(),
             Some(video.track.id.as_str())
         );
         assert!(!s.rig.state().playing);
@@ -2763,7 +2766,7 @@ mod tests {
         assert_eq!(row.catalogue.as_ref().unwrap().other_length, 0.);
         s.rig.run(Command::PlayAt(
             vec![QueueItem {
-                track: row,
+                track: row.into(),
                 reason: "Songs".into(),
             }],
             0,

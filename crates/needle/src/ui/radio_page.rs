@@ -74,7 +74,7 @@ fn items(tracks: Vec<Track>, reason: &str) -> Vec<QueueItem> {
         .into_iter()
         .filter(|t| !t.missing)
         .map(|track| QueueItem {
-            track,
+            track: track.into(),
             reason: reason.to_string(),
         })
         .collect()

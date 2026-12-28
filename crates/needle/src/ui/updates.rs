@@ -39,7 +39,7 @@ impl AppView {
                         .unwrap_or_default();
                     tracks.sort_by_key(|t| t.track_number);
                     items.extend(tracks.into_iter().map(|track| QueueItem {
-                        track,
+                        track: track.into(),
                         reason: "Opened".into(),
                     }));
                     continue;
@@ -47,7 +47,7 @@ impl AppView {
                 let _ = scan::import_one(&library, &full);
                 if let Ok(Some(track)) = library.track_by_path(&text) {
                     items.push(QueueItem {
-                        track,
+                        track: track.into(),
                         reason: "Opened".into(),
                     });
                 }

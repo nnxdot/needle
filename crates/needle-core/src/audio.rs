@@ -1,6 +1,6 @@
 use crate::{
     database::Library,
-    model::{Listen, Settings, Track},
+    model::{Listen, Settings, SharedTrack, Track},
 };
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::{Receiver, Sender};
@@ -10,14 +10,14 @@ use rodio::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QueueItem {
-    pub track: Track,
+    pub track: SharedTrack,
     pub reason: String,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -99,7 +99,7 @@ impl Session {
         let find = |list: &mut dyn Iterator<Item = &(String, String)>| -> Vec<QueueItem> {
             list.filter_map(|(id, reason)| {
                 restore(id).filter(|t| !t.missing).map(|track| QueueItem {
-                    track,
+                    track: track.into(),
                     reason: reason.clone(),
                 })
             })
@@ -364,9 +364,9 @@ pub enum Command {
     Shutdown,
     /// Keeps what plays now, as at a shutdown, and plays on.
     Persist,
-    /// A song was rated (by its id): its copies in the queue, the playing one too, show the
+    /// Songs were rated (by their ids): their copies in the queue, the playing one too, show the
     /// new rating at once, not only after the song is queued again.
-    Rated(String, i64),
+    Rated(Vec<String>, i64),
     /// Start the sleep timer (again, from now), or stop it with `None`.
     Sleep(Option<SleepTimer>),
     /// Play the other version of the playing item in its place: a song's music video, or a
@@ -712,7 +712,7 @@ impl Queue {
             .chain(self.repeat_tail.iter())
             .chain(self.previous.iter().rev().take(PREVIOUS_KEPT))
             .chain(self.cycle.iter())
-            .map(|i| &i.track)
+            .map(|i| &*i.track)
             .filter(|t| crate::catalogue::is_catalogue_track(t) && seen.insert(t.id.clone()))
             .take(CATALOGUE_KEPT)
             .cloned()
@@ -721,8 +721,10 @@ impl Queue {
     fn touch(&mut self) {
         self.version += 1;
     }
-    /// Give every copy of a song in the queue this rating.
-    fn rate(&mut self, id: &str, stars: i64) {
+    /// Give every copy of these songs in the queue this rating.
+    fn rate(&mut self, ids: &[String], stars: i64) {
+        let rated: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut changed = false;
         for item in self
             .active
             .iter_mut()
@@ -731,11 +733,15 @@ impl Queue {
             .chain(self.previous.iter_mut())
             .chain(self.cycle.iter_mut())
             .chain(self.repeat_tail.iter_mut())
-            .filter(|item| item.track.id == id)
+            .filter(|item| item.track.rating != stars && rated.contains(item.track.id.as_str()))
         {
             item.track.rating = stars;
+            changed = true;
         }
-        self.touch();
+        // A song that is not in the queue changes nothing in it: no new copy for the apps.
+        if changed {
+            self.touch();
+        }
     }
     /// Items after the current one, in playing order.
     fn tail(&self) -> Vec<QueueItem> {
@@ -2095,7 +2101,7 @@ impl Worker {
                         let source = open(&item.track);
                         let _ = tx.send(Opened {
                             epoch,
-                            id: item.track.id,
+                            id: item.track.id.clone(),
                             source,
                         });
                         return;
@@ -2103,7 +2109,7 @@ impl Worker {
                     let source = crate::audio_file::decode_track(&item.track);
                     let _ = tx.send(Opened {
                         epoch,
-                        id: item.track.id,
+                        id: item.track.id.clone(),
                         source,
                     });
                 });
@@ -2908,11 +2914,11 @@ impl Worker {
                 self.switch_version()?
             }
             Command::ReadyOther => self.ready_other(),
-            Command::Rated(id, stars) => {
-                if let Some(item) = self.loading.as_mut().filter(|i| i.track.id == id) {
+            Command::Rated(ids, stars) => {
+                if let Some(item) = self.loading.as_mut().filter(|i| ids.contains(&i.track.id)) {
                     item.track.rating = stars;
                 }
-                self.queue.rate(&id, stars);
+                self.queue.rate(&ids, stars);
             }
             Command::ClearQueue => {
                 self.queue.repeat_tail.clear();
@@ -3020,7 +3026,7 @@ impl Worker {
         self.ending = self
             .active_ending
             .clone()
-            .map(|ending| (active.track.clone(), ending));
+            .map(|ending| ((*active.track).clone(), ending));
         if let Some(&(first, _)) = self.staged_serials.front() {
             use std::sync::atomic::Ordering::SeqCst;
             // The end first, so the output never sees a start without it. Songs taken back
@@ -3321,7 +3327,7 @@ impl Worker {
             .active
             .as_ref()
             .or(self.loading.as_ref())
-            .map(|i| &i.track)
+            .map(|i| &*i.track)
             .filter(|t| t.is_streamed());
         crate::sources::set_playing(Arc::as_ptr(&self.state) as usize, playing);
         self.settle_pending_seek();
@@ -3532,7 +3538,7 @@ impl Worker {
                     .filter(|t| !t.missing)
                     .take(100)
                     .map(|track| QueueItem {
-                        track,
+                        track: track.into(),
                         reason: format!("Autoplay: {}", self.settings.autoplay_query),
                     })
                     .collect::<Vec<_>>();
@@ -3683,7 +3689,8 @@ mod tests {
                 title: id.into(),
                 duration: 60.0,
                 ..Default::default()
-            },
+            }
+            .into(),
             reason: "test".into(),
         }
     }
@@ -4294,7 +4301,7 @@ mod tests {
         rig.run(Command::Toggle);
         assert!(!rig.state().playing);
         rig.run(Command::Next);
-        let current = |rig: &Rig| rig.state().current.map(|c| c.track.id);
+        let current = |rig: &Rig| rig.state().current.map(|item| item.track.id.clone());
         assert_eq!(current(&rig).as_deref(), Some("b"));
         assert!(!rig.state().playing);
         assert_eq!(ids(rig.state().queue.iter()), ["c"]);
@@ -4564,9 +4571,14 @@ mod tests {
         let list = rig.items(&["first", "second", "first"]);
         rig.run(Command::Play(list));
         rig.until_active("first");
-        rig.run(Command::Rated("first".into(), 4));
+        rig.run(Command::Rated(vec!["first".into(), "elsewhere".into()], 4));
         rig.worker.tick().unwrap();
         let state = rig.state();
+        // The same rating again, or a song that is not in the queue: the queue shown stays.
+        rig.run(Command::Rated(vec!["first".into()], 4));
+        rig.run(Command::Rated(vec!["elsewhere".into()], 1));
+        rig.worker.tick().unwrap();
+        assert!(Arc::ptr_eq(&state.queue, &rig.state().queue));
         assert_eq!(state.current.map(|c| c.track.rating), Some(4));
         let ratings: Vec<(String, i64)> = state
             .queue
@@ -4580,14 +4592,17 @@ mod tests {
     fn large_queues_are_published_once_per_change() {
         let mut rig = rig(FakeOpener::with(&[], Some("Speakers")), Settings::default());
         let mut list = rig.items(&["first"]);
-        list.extend((0..50_000).map(|i| QueueItem {
-            track: Track {
-                id: format!("t{i}"),
-                path: rig.fixture.clone(),
-                duration: 60.0,
-                ..Default::default()
-            },
-            reason: "library".into(),
+        list.extend((0..50_000).map(|i| {
+            QueueItem {
+                track: Track {
+                    id: format!("t{i}"),
+                    path: rig.fixture.clone(),
+                    duration: 60.0,
+                    ..Default::default()
+                }
+                .into(),
+                reason: "library".into(),
+            }
         }));
         rig.run(Command::Play(list));
         rig.until_active("first");
@@ -4786,7 +4801,10 @@ mod tests {
         let state = rig.state();
         assert_eq!(state.volume, 0.5);
         // The song waiting for its server shows as the one playing, still first in line.
-        assert_eq!(state.current.map(|c| c.track.id).as_deref(), Some("slow"));
+        assert_eq!(
+            state.current.map(|c| c.track.id.clone()).as_deref(),
+            Some("slow")
+        );
         // Once the server gives up, the next song plays.
         rig.run(Command::Toggle);
         rig.until_active("b");
@@ -4888,7 +4906,7 @@ mod tests {
         rig.run(Command::Seek(20.0));
         rig.run(Command::Toggle);
         assert!(!rig.worker.playing);
-        let current = |rig: &Rig| rig.state().current.map(|c| c.track.id);
+        let current = |rig: &Rig| rig.state().current.map(|item| item.track.id.clone());
         let check = |rig: &mut Rig, opened: usize, playing: bool| {
             assert_eq!(opener.opened().len(), opened);
             assert_eq!(rig.worker.playing, playing);
@@ -4959,7 +4977,7 @@ mod tests {
         for item in &list {
             let track = Track {
                 path: item.track.id.clone(),
-                ..item.track.clone()
+                ..(*item.track).clone()
             };
             rig.worker.library.upsert(&track).unwrap();
         }
@@ -4988,7 +5006,7 @@ mod tests {
         for item in &list {
             let track = Track {
                 path: item.track.id.clone(),
-                ..item.track.clone()
+                ..(*item.track).clone()
             };
             rig.worker.library.upsert(&track).unwrap();
         }
@@ -5020,7 +5038,7 @@ mod tests {
         for item in &list {
             let track = Track {
                 path: item.track.id.clone(),
-                ..item.track.clone()
+                ..(*item.track).clone()
             };
             rig.worker.library.upsert(&track).unwrap();
         }

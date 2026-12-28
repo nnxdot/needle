@@ -265,7 +265,7 @@ impl Needle {
         let items: Vec<QueueItem> = songs
             .iter()
             .map(|s| QueueItem {
-                track: streamed(s),
+                track: streamed(s).into(),
                 reason: "From your computer".into(),
             })
             .collect();
@@ -302,7 +302,7 @@ impl Needle {
         let Some(current) = state.current.clone() else {
             return Ok(0);
         };
-        let mut wanted: Vec<Track> = vec![current.track.clone()];
+        let mut wanted = vec![current.track.clone()];
         wanted.extend(state.queue.iter().take(40).map(|q| q.track.clone()));
         let mut ids = vec![];
         for (index, track) in wanted.iter().enumerate() {

@@ -656,7 +656,7 @@ impl PlaylistRow {
 pub fn row_items(rows: &[PlaylistRow], reason: &str) -> Vec<crate::audio::QueueItem> {
     rows.iter()
         .map(|row| crate::audio::QueueItem {
-            track: row.track(),
+            track: row.track().into(),
             reason: reason.to_string(),
         })
         .collect()

@@ -330,7 +330,7 @@ impl Needle {
             .into_iter()
             .filter(|t| !t.missing)
             .map(|track| QueueItem {
-                track,
+                track: track.into(),
                 reason: reason.to_string(),
             })
             .collect())
@@ -807,7 +807,7 @@ impl Needle {
             let items = tracks
                 .into_iter()
                 .map(|track| QueueItem {
-                    track,
+                    track: track.into(),
                     reason: reason.clone(),
                 })
                 .collect();
@@ -832,7 +832,7 @@ impl Needle {
         let items = tracks
             .into_iter()
             .map(|track| QueueItem {
-                track,
+                track: track.into(),
                 reason: reason.clone(),
             })
             .collect();
@@ -888,12 +888,12 @@ impl Needle {
             }
             playing.as_ref().and_then(|(_, track)| track.clone())
         };
-        let track = fresh.as_ref().or(s.current.as_ref().map(|c| &c.track));
+        let track = fresh.as_ref().or(s.current.as_ref().map(|c| &*c.track));
         let text = |f: fn(&Track) -> String| track.map(f).unwrap_or_default();
         // The source's ids: the library's copy, else the queue's (a song not in the library).
         let ids = {
             let ids = |t: Option<&Track>| t.map(crate::source_ids).unwrap_or_default();
-            let (mine, queued) = (ids(track), ids(s.current.as_ref().map(|c| &c.track)));
+            let (mine, queued) = (ids(track), ids(s.current.as_ref().map(|c| &*c.track)));
             let pick = |a: String, b: String| if a.is_empty() { b } else { a };
             (
                 pick(mine.0, queued.0),
@@ -949,7 +949,7 @@ impl Needle {
             stems: s.stems.clone(),
             error_kind: s.error_kind.name().into(),
             web_url: web_url(track)
-                .or_else(|| web_url(s.current.as_ref().map(|c| &c.track)))
+                .or_else(|| web_url(s.current.as_ref().map(|c| &*c.track)))
                 .unwrap_or_default(),
             shown_title: s
                 .current
@@ -972,7 +972,7 @@ impl Needle {
             artists: s
                 .current
                 .as_ref()
-                .map(|c| &c.track)
+                .map(|c| &*c.track)
                 .or(track)
                 .map(crate::song_artists)
                 .unwrap_or_default(),
@@ -1370,11 +1370,11 @@ impl Needle {
         }
         let reason = format!("Radio: like “{}”", track.title);
         let mut items = vec![QueueItem {
-            track,
+            track: track.into(),
             reason: reason.clone(),
         }];
         items.extend(station.into_iter().map(|track| QueueItem {
-            track,
+            track: track.into(),
             reason: reason.clone(),
         }));
         let count = items.len() as u32;
@@ -1396,7 +1396,7 @@ impl Needle {
             station
                 .into_iter()
                 .map(|track| QueueItem {
-                    track,
+                    track: track.into(),
                     reason: reason.clone(),
                 })
                 .collect(),
@@ -1525,7 +1525,7 @@ impl Needle {
             if !playing {
                 let track = self.mac_track(&id)?;
                 self.player.send(Command::Play(vec![QueueItem {
-                    track,
+                    track: track.into(),
                     reason: "Played from its stems".into(),
                 }]));
             }
@@ -1910,7 +1910,7 @@ impl Needle {
                     .unwrap_or_default();
                 tracks.sort_by_key(|t| t.track_number);
                 items.extend(tracks.into_iter().map(|track| QueueItem {
-                    track,
+                    track: track.into(),
                     reason: "Opened".into(),
                 }));
                 continue;
@@ -1918,7 +1918,7 @@ impl Needle {
             let _ = scan::import_one(&self.library, &full);
             if let Ok(Some(track)) = self.library.track_by_path(&text) {
                 items.push(QueueItem {
-                    track,
+                    track: track.into(),
                     reason: "Opened".into(),
                 });
             }

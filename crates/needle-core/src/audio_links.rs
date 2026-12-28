@@ -658,7 +658,7 @@ mod tests {
             track.id = id.into();
             track.duration = 1.;
             QueueItem {
-                track,
+                track: track.into(),
                 reason: "test".into(),
             }
         }
@@ -1108,7 +1108,7 @@ mod tests {
             crate::sources::forget_stream_facts(id);
             let item = if row {
                 QueueItem {
-                    track: s.rig.worker.library.track(id).unwrap().unwrap(),
+                    track: s.rig.worker.library.track(id).unwrap().unwrap().into(),
                     reason: "test".into(),
                 }
             } else {
@@ -1242,7 +1242,7 @@ mod tests {
         track.duration = 8.;
         rig.run(Command::PlayAt(
             vec![QueueItem {
-                track: track.clone(),
+                track: track.clone().into(),
                 reason: "test".into(),
             }],
             0,

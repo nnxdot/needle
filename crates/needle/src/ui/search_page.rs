@@ -2011,7 +2011,7 @@ impl AppView {
             let items = tracks
                 .into_iter()
                 .map(|track| QueueItem {
-                    track,
+                    track: track.into(),
                     reason: format!("Shuffled · {FROM_SEARCH}"),
                 })
                 .collect();

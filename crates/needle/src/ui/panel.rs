@@ -1337,7 +1337,7 @@ impl AppView {
                                         let press = super::glass::press_fill(&p);
                                         let lifted = DraggedQueueRow {
                                             from: index,
-                                            track: item.track.clone(),
+                                            track: (*item.track).clone(),
                                             width: this.queue_width.get(),
                                             mark: this.settings.server_mark,
                                         };

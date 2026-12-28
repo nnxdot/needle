@@ -232,7 +232,7 @@ impl Needle {
         let stars = stars.min(5) as i64;
         self.library.rate(&id, stars)?;
         // The player's copies too, so the playing song shows its new stars at once.
-        self.player.send(Command::Rated(id.clone(), stars));
+        self.player.send(Command::Rated(vec![id.clone()], stars));
         self.rated(&id, stars);
         self.plugins.send(needle_core::plugins::PluginEvent::Rated {
             track_id: id,
@@ -656,7 +656,7 @@ impl Needle {
                     let items = std::iter::once(track)
                         .chain(songs)
                         .map(|track| QueueItem {
-                            track,
+                            track: track.into(),
                             reason: "Radio".into(),
                         })
                         .collect();
@@ -686,7 +686,7 @@ impl Needle {
                 let items = songs
                     .into_iter()
                     .map(|track| QueueItem {
-                        track,
+                        track: track.into(),
                         reason: "Radio".into(),
                     })
                     .collect();
@@ -777,7 +777,8 @@ impl Needle {
                     .chain(state.queue.iter())
                     .find(|i| i.track.id == id)?
                     .track
-                    .clone();
+                    .clone()
+                    .into_track();
                 if needle_core::video::is_video(&item) {
                     needle_core::video::other_version(&item)
                 } else {

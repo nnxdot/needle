@@ -803,7 +803,7 @@ impl AppView {
                             if let Some(item) = this.playback.current.clone()
                                 && !words.trim().is_empty()
                             {
-                                this.share_lyric(item.track, words.clone());
+                                this.share_lyric(item.track.into_track(), words.clone());
                             }
                         }),
                     );
