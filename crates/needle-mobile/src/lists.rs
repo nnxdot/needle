@@ -1,6 +1,6 @@
 //! Small projections for library-wide indexes and bounded reads for visible rows.
-use crate::{Needle, Result, Song, catalogue::SongSource};
-use needle_core::database::Library;
+use crate::{Needle, Result, Song, catalogue::SongSource, with_abilities};
+use needle_core::{audio::PlaybackState, database::Library};
 
 #[derive(uniffi::Record)]
 pub struct SourceSongRow {
@@ -16,6 +16,13 @@ pub struct SourceSongRow {
 pub struct StationSeed {
     pub id: String,
     pub title: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct QueueTotals {
+    pub count: u32,
+    pub videos: u32,
+    pub seconds: f64,
 }
 
 #[derive(uniffi::Record)]
@@ -174,4 +181,86 @@ impl Needle {
             .and_then(|p| p.server)
             .is_some_and(|s| s.songs_waiting))
     }
+
+    /// Only requested while the queue is open, once per version.
+    pub fn up_next_totals(&self, version: u64) -> Option<QueueTotals> {
+        queue_totals(&self.player.state(), version)
+    }
+
+    /// Returning None means the requested offsets belong to an older queue.
+    pub fn up_next_page(&self, version: u64, offset: u32, size: u32) -> Option<Vec<Song>> {
+        queue_page(&self.player.state(), version, offset, size)
+    }
+}
+
+fn queue_totals(state: &PlaybackState, version: u64) -> Option<QueueTotals> {
+    if state.queue_version != version {
+        return None;
+    }
+    let mut totals = QueueTotals {
+        count: state.queue.len() as u32,
+        videos: 0,
+        seconds: 0.0,
+    };
+    for item in state.queue.iter() {
+        totals.seconds += item.track.duration;
+        totals.videos += u32::from(needle_core::video::is_video(&item.track));
+    }
+    Some(totals)
+}
+
+fn queue_page(state: &PlaybackState, version: u64, offset: u32, size: u32) -> Option<Vec<Song>> {
+    (state.queue_version == version).then(|| {
+        state
+            .queue
+            .iter()
+            .skip(offset as usize)
+            .take(size.min(1000) as usize)
+            .map(|q| with_abilities(&q.track))
+            .collect()
+    })
+}
+
+#[test]
+fn versioned_queue_rows_preserve_repeated_songs_and_reject_old_offsets() {
+    use needle_core::{audio::QueueItem, model::Track};
+    let song = |id: &str| QueueItem {
+        track: Track {
+            id: id.into(),
+            duration: 100.,
+            ..Default::default()
+        }
+        .into(),
+        reason: String::new(),
+    };
+    let clip = needle_core::catalogue::video_track(&needle_core::catalogue::CatalogueVideo {
+        source: needle_core::catalogue::ItemSource::plain("queue-snapshot"),
+        id: "clip".into(),
+        duration: 30.,
+        ..Default::default()
+    });
+    let mut snapshot = PlaybackState {
+        queue_version: 1,
+        queue: std::sync::Arc::new(vec![
+            song("a"),
+            QueueItem {
+                track: clip.into(),
+                reason: String::new(),
+            },
+            song("a"),
+        ]),
+        ..Default::default()
+    };
+    let totals = queue_totals(&snapshot, 1).unwrap();
+    assert_eq!((totals.count, totals.videos, totals.seconds), (3, 1, 230.));
+    let second = queue_page(&snapshot, 1, 1, 100).unwrap();
+    assert!(second[0].is_video);
+    assert_eq!(second[1].id, "a");
+    assert!(queue_page(&snapshot, 1, 3, 100).unwrap().is_empty());
+    snapshot.queue_version += 1;
+    std::sync::Arc::make_mut(&mut snapshot.queue).swap(0, 1);
+    assert!(queue_page(&snapshot, 1, 0, 100).is_none());
+    assert!(queue_totals(&snapshot, 1).is_none());
+    let updated = queue_page(&snapshot, 2, 1, 2).unwrap();
+    assert_eq!((updated[0].id.as_str(), updated[1].id.as_str()), ("a", "a"));
 }

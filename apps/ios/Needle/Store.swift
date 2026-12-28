@@ -106,8 +106,20 @@ final class Store {
     private(set) var startedFrom: String?
     /// What a start that is on its way comes from, until the music starts (`played`).
     @ObservationIgnored private var startingFrom: String?
-    /// The songs up next, read again whenever the queue changes.
-    private(set) var upNext: [Song] = []
+    /// A queue occurrence is unique even when the same song plays several times.
+    /// Its id is the offset in the published snapshot, its index follows local edits.
+    struct QueueRow: Identifiable {
+        let id: Int
+        var index: Int
+    }
+    private(set) var queueRows: [QueueRow] = []
+    private(set) var queueTotals: QueueTotals?
+    @ObservationIgnored private var queueVersion: UInt64 = .max
+    private(set) var upNext: [Int: Song] = [:]
+    @ObservationIgnored private var queueReaders = 0
+    private(set) var queueRequest = 0
+    @ObservationIgnored private var requestedPages: Set<Int> = []
+    private static let queuePageSize = 100
     /// The core's sleep timer, while it runs (its seconds left change once a second here).
     private(set) var sleep: SleepTimerState?
     /// The speed and pitch the music plays at.
@@ -150,19 +162,83 @@ final class Store {
         }
     }
 
-    /// Takes a song out of Up Next, at once on the screen too (the queue is read again a moment
-    /// later, and a second swipe meanwhile used the old places).
-    func removeUpNext(at rows: IndexSet) {
-        rows.sorted(by: >).forEach { core.removeUpNext(index: UInt32($0)) }
-        upNext.remove(atOffsets: rows)
+    // More than one iPad window may be showing the list.
+    func showQueue(_ showing: Bool) {
+        queueReaders = max(0, queueReaders + (showing ? 1 : -1))
+        guard (showing ? queueReaders == 1 : queueReaders == 0), !onComputer, let playback else { return }
+        readQueue(playback)
     }
 
-    /// Moves a song in Up Next, at once on the screen too.
+    private func readQueue(_ next: Playback) {
+        queueRequest &+= 1
+        requestedPages.removeAll()
+        queueVersion = next.queueVersion
+        let (request, version, core) = (queueRequest, queueVersion, core)
+        let count = Int(next.upNext)
+        queueRows = (0..<(queueReaders > 0 || onComputer ? count : 0)).map { QueueRow(id: $0, index: $0) }
+        queueTotals = nil
+        upNext = [:]
+        if onComputer {
+            let songs = (pc?.upNext ?? []).map(Self.song(of:))
+            upNext = Dictionary(uniqueKeysWithValues: songs.enumerated().map { ($0.offset, $0.element) })
+            if !songs.isEmpty {
+                queueTotals = QueueTotals(count: UInt32(songs.count), videos: UInt32(songs.filter(\.isVideo).count),
+                                          seconds: songs.reduce(0) { $0 + $1.duration })
+            }
+        } else if count > 0, queueReaders == 0 {
+            Task {
+                let songs = await Task.detached { core.upNextFirst(count: 3) }.value
+                guard request == self.queueRequest else { return }
+                self.upNext = Dictionary(uniqueKeysWithValues: songs.enumerated().map { ($0.offset, $0.element) })
+            }
+        } else if count > 0 {
+            Task {
+                let totals = await Task.detached { core.upNextTotals(version: version) }.value
+                if request == self.queueRequest, count == self.queueRows.count { self.queueTotals = totals }
+            }
+        }
+    }
+
+    /// The list asks only for pages that become visible. Both sides check the snapshot.
+    func readQueuePage(_ row: QueueRow) {
+        let start = row.id / Self.queuePageSize * Self.queuePageSize
+        guard queueReaders > 0, !onComputer, requestedPages.insert(start).inserted else { return }
+        let (request, version, core, size) = (queueRequest, queueVersion, core, UInt32(Self.queuePageSize))
+        Task {
+            let songs = await Task.detached {
+                core.upNextPage(version: version, offset: UInt32(start), size: size)
+            }.value
+            guard request == self.queueRequest, let songs else { return }
+            for (offset, song) in songs.enumerated() { self.upNext[start + offset] = song }
+        }
+    }
+
+    func removeUpNext(at rows: IndexSet) {
+        guard let first = rows.first, let last = rows.last, last < queueRows.count else { return }
+        for i in rows.sorted(by: >) {
+            core.removeUpNext(index: UInt32(i))
+            if let song = upNext.removeValue(forKey: queueRows[i].id), var totals = queueTotals {
+                totals.count -= 1
+                totals.seconds -= song.duration
+                if song.isVideo { totals.videos -= 1 }
+                queueTotals = totals.count > 0 ? totals : nil
+            } else {
+                // A placeholder can be swiped before its duration is known.
+                queueTotals = nil
+            }
+        }
+        queueRows.remove(atOffsets: rows)
+        for i in first..<queueRows.count { queueRows[i].index = i }
+    }
+
     func moveUpNext(from: IndexSet, to: Int) {
-        guard let first = from.first else { return }
-        // The core moves to a place in the list as it is after taking the song out.
-        core.moveUpNext(from: UInt32(first), to: UInt32(to > first ? to - 1 : to))
-        upNext.move(fromOffsets: from, toOffset: to)
+        guard let first = from.first, first < queueRows.count, to <= queueRows.count else { return }
+        // SwiftUI reports the destination before removing the dragged row. The player
+        // takes the index after removal. Keep its original occurrence id until publication.
+        let target = to > first ? to - 1 : to
+        core.moveUpNext(from: UInt32(first), to: UInt32(target))
+        queueRows.move(fromOffsets: IndexSet(integer: first), toOffset: to)
+        for i in min(first, target)...max(first, target) { queueRows[i].index = i }
     }
 
     /// Stars or a favourite were changed.
@@ -244,7 +320,6 @@ final class Store {
 
     /// Asks the computer for its state at once (a link was just made or dropped).
     func askComputer() { askComputerNow = true }
-    @ObservationIgnored private var queueVersion: UInt64 = .max
     @ObservationIgnored private var shownSong: String?
     @ObservationIgnored private var shownArtwork: MPMediaItemArtwork?
     @ObservationIgnored private var ticks = 0
@@ -469,7 +544,8 @@ final class Store {
         #endif
         local = now
         let shown = showComputer(now)
-        if shown != onComputer { onComputer = shown }
+        let switchedPlayer = shown != onComputer
+        if switchedPlayer { onComputer = shown }
         let next = shown ? pc.map(Self.playback(of:)) ?? now : now
         // Only a change other than the time redraws what reads `playback`; the time is the clock's.
         if !Self.same(next, playback) { playback = next }
@@ -489,19 +565,7 @@ final class Store {
         if now.playing, !audioTaken, !outside { activateAudio() }
         audioTaken = now.playing && !outside
         if next.playing != isPlaying { isPlaying = next.playing }
-        if next.queueVersion != queueVersion {
-            queueVersion = next.queueVersion
-            if shown {
-                withMotion(.snappy) { upNext = (pc?.upNext ?? []).map(Self.song(of:)) }
-            } else {
-                let (core, version) = (core, next.queueVersion)
-                Task {
-                    let list = await Task.detached { core.upNext() }.value
-                    // Rows come in, go, and move into place (the song ended, more were added).
-                    if self.queueVersion == version, list != self.upNext { withMotion(.snappy) { self.upNext = list } }
-                }
-            }
-        }
+        if switchedPlayer || next.queueVersion != queueVersion { readQueue(next) }
         // A song that could not play says so (without any address, which may hold a key).
         if now.error != shownError {
             shownError = now.error
@@ -995,13 +1059,14 @@ final class Store {
     }
 
     func jump(_ index: Int) {
+        let song = upNext[queueRows.indices.contains(index) ? queueRows[index].id : index]
         if onComputer {
-            guard index < upNext.count else { return }
-            let id = String(upNext[index].id.dropFirst(Self.pcPrefix.count))
+            guard let song else { return }
+            let id = String(song.id.dropFirst(Self.pcPrefix.count))
             computer { try $0.pcJump(index: UInt32(index), id: id) }
-        } else if index < upNext.count {
+        } else if let song {
             // "That song is no longer up next." comes as the player's error (a message).
-            core.jumpTo(id: upNext[index].id, index: UInt32(index))
+            core.jumpTo(id: song.id, index: UInt32(index))
         } else {
             core.jump(index: UInt32(index))
         }
