@@ -488,7 +488,7 @@ fn import_files(
                     // A file that trips up a tag reader is skipped, not the whole scan.
                     let result = match &db {
                         Ok(db) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            read_track(library, db, &path, covers)
+                            read_track(library, db, &path, covers, false)
                         }))
                         .unwrap_or_else(|_| Err(anyhow::anyhow!("Could not read this file"))),
                         Err(e) => Err(anyhow::anyhow!("{e:#}")),
@@ -634,6 +634,7 @@ pub fn import_one(library: &Library, path: &Path) -> Result<bool> {
         &*library.connection()?,
         path,
         &FolderCovers::default(),
+        false,
     )? {
         Some(track) => {
             library.upsert(&track)?;
@@ -654,6 +655,7 @@ fn read_track(
     db: &rusqlite::Connection,
     path: &Path,
     covers: &FolderCovers,
+    verified_replacement: bool,
 ) -> Result<Option<Track>> {
     let path = path.canonicalize()?;
     let path_string = path.to_string_lossy().to_string();
@@ -665,15 +667,17 @@ fn read_track(
         .as_nanos()
         .min(i64::MAX as u128) as i64;
     let previous = Library::track_by_path_on(db, &path_string)?;
-    if previous.as_ref().is_some_and(|t| {
-        t.modified_at == modified
+    if !verified_replacement
+        && previous.as_ref().is_some_and(|t| {
+            t.modified_at == modified
             && t.file_size == metadata.len() as i64
             && !t.missing
             && t.metadata_version == METADATA_VERSION
             // A song with no cover is read again once a cover image sits beside it: one added
             // since, or one Needle may only now see (Android asks for pictures separately).
             && (t.artwork.is_some() || covers.get(path.parent().unwrap_or(&path)).is_none())
-    }) {
+        })
+    {
         return Ok(None);
     }
     let dsf = path
@@ -862,7 +866,8 @@ fn read_track(
     if track.artwork.is_none() {
         track.artwork = covers.get(path.parent().unwrap_or(&path));
     }
-    if let Some(previous) = &previous
+    if !verified_replacement
+        && let Some(previous) = &previous
         && let Some(identity) = &previous.analysis_audio_hash
         && audio_identity(&path).ok().as_ref() == Some(identity)
     {
@@ -953,6 +958,14 @@ fn replace_verified(
     let temporary = original.with_file_name(copy_name(original, copy_shape()));
     let operation = (|| -> Result<()> {
         prepare(&temporary)?;
+        // Bind a reused measurement to every byte of this copy, including the middle
+        // that a quick hash skips. Ordinary edits without measurements need no extra I/O.
+        let measured = track.replay_gain.is_some()
+            || track.album_replay_gain.is_some()
+            || track.replay_peak.is_some()
+            || track.album_peak.is_some()
+            || track.analysis_audio_hash.is_some();
+        let verified_bytes = measured.then(|| full_hash(&temporary)).transpose()?;
         // Both files are decoded at once: neither needs anything from the other.
         let (identity, copied) = std::thread::scope(|scope| {
             let copied = scope.spawn(|| audio_identity(&temporary));
@@ -965,6 +978,13 @@ fn replace_verified(
         let identity = identity?;
         if identity != copied? {
             bail!("{mismatch}");
+        }
+        if track
+            .analysis_audio_hash
+            .as_ref()
+            .is_some_and(|known| known != &identity)
+        {
+            bail!("The audio changed outside Needle. Rescan before editing its tags.")
         }
         std::fs::OpenOptions::new()
             .read(true)
@@ -998,18 +1018,32 @@ fn replace_verified(
             .write(true)
             .open(&backup)?
             .set_modified(std::time::SystemTime::now())?;
+        ensure_unchanged(track)?;
         fs::rename(&temporary, original)
             .context("Unable to replace audio file; original and backup are intact")?;
-        import_one(library, original)?;
-        // The verification also protects measurements made before provenance was stored.
-        if let Some(mut refreshed) = library.track(&track.id)? {
-            preserve_loudness(track, &mut refreshed);
-            if track.replay_gain.is_some() || track.album_replay_gain.is_some() {
-                refreshed.analysis_audio_hash = Some(identity);
-            }
-            library.upsert(&refreshed)?;
+        let mut refreshed = read_track(
+            library,
+            &*library.connection()?,
+            original,
+            &FolderCovers::default(),
+            true,
+        )?
+        .context("Cannot rescan the edited file")?;
+        if refreshed.id != track.id || refreshed.path != track.path {
+            bail!("The track changed during the edit. Rescan before editing its tags.")
         }
-        Ok(())
+        if let Some(bytes) = verified_bytes
+            && full_hash(original)? != bytes
+        {
+            bail!("The replacement changed outside Needle. Rescan before editing its tags.")
+        }
+        ensure_unchanged(&refreshed)?;
+        // The verification also protects measurements made before provenance was stored.
+        preserve_loudness(track, &mut refreshed);
+        if track.replay_gain.is_some() || track.album_replay_gain.is_some() {
+            refreshed.analysis_audio_hash = Some(identity);
+        }
+        library.upsert(&refreshed)
     })();
     if temporary.exists() {
         let _ = fs::remove_file(temporary);
@@ -1924,6 +1958,60 @@ mod tests {
         assert_eq!(named, expected.map(|(path, came)| (path.into(), came)));
         assert!(changes.note(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
         assert!(changes.lost);
+    }
+
+    #[test]
+    fn a_verified_tag_refresh_saves_measurements_in_one_update() {
+        let (_dir, library, tracks) = demo_library();
+        let mut track = tracks[0].clone();
+        track.analysis_audio_hash = Some(audio_identity(Path::new(&track.path)).unwrap());
+        track.replay_gain = Some(-2.5);
+        track.replay_peak = Some(0.75);
+        library.upsert(&track).unwrap();
+        library
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE tag_saves(id TEXT);
+             CREATE TRIGGER count_saves AFTER UPDATE OF data ON tracks
+             BEGIN INSERT INTO tag_saves VALUES(NEW.id); END;",
+            )
+            .unwrap();
+        write_tags_one(
+            &library,
+            &track.id,
+            &TagEdit {
+                title: Some("Fresh".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let saved = library.track(&track.id).unwrap().unwrap();
+        assert_eq!(saved.title, "Fresh");
+        assert_eq!(saved.analysis_audio_hash, track.analysis_audio_hash);
+        assert_eq!(saved.replay_gain, track.replay_gain);
+        assert_eq!(saved.replay_peak, track.replay_peak);
+        let updates: i64 = library
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM tag_saves WHERE id=?1",
+                [&track.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(updates, 1);
+        let result = replace_verified(&library, &saved, "Mismatch", |temp| {
+            fs::copy(&saved.path, temp)?;
+            fs::File::options()
+                .write(true)
+                .open(&saved.path)?
+                .set_modified(
+                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000),
+                )?;
+            Ok(())
+        });
+        assert!(result.unwrap_err().to_string().contains("outside Needle"));
     }
 
     #[test]
