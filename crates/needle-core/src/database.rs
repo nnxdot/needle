@@ -206,6 +206,9 @@ impl Library {
             CREATE INDEX IF NOT EXISTS tracks_rating_order ON tracks(rating DESC,id);
             CREATE INDEX IF NOT EXISTS tracks_added ON tracks(added_at);
             CREATE INDEX IF NOT EXISTS tracks_hash ON tracks(content_hash);
+            CREATE INDEX IF NOT EXISTS tracks_legacy_size ON tracks(json_extract(data,'$.file_size'))
+                WHERE content_hash <> '' AND (content_hash < 'q1:' OR content_hash >= 'q1;')
+                AND json_extract(data,'$.cue') IS NULL;
             CREATE INDEX IF NOT EXISTS tracks_year ON tracks(year);
             CREATE INDEX IF NOT EXISTS tracks_bpm ON tracks(bpm);
             CREATE INDEX IF NOT EXISTS tracks_search_order ON tracks(artist COLLATE NOCASE,album COLLATE NOCASE,disc,track_number,id);

@@ -584,10 +584,11 @@ fn moved_before_quick_hashes(
     path: &Path,
     size: u64,
 ) -> Result<Option<Track>> {
-    // All but "q1:" as a range: the index on the hash answers it without reading any song.
+    // Keep this predicate in step with tracks_legacy_size. Server songs have an empty hash.
     let mut statement = db.prepare_cached(
         "SELECT data,rating,play_count,last_played,missing FROM tracks
-         WHERE (content_hash < 'q1:' OR content_hash >= 'q1;') AND json_extract(data,'$.cue') IS NULL
+         WHERE content_hash <> '' AND (content_hash < 'q1:' OR content_hash >= 'q1;')
+         AND json_extract(data,'$.cue') IS NULL
          AND json_extract(data,'$.file_size')=?",
     )?;
     let candidates: Vec<Track> = statement
@@ -1840,6 +1841,54 @@ mod tests {
             Some("00000000-0000-4000-8000-000000000001")
         );
     }
+    #[test]
+    fn legacy_move_skips_shared_sizes_cue_songs_and_existing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("moved.wav");
+        fs::write(&path, b"original").unwrap();
+        let hash = full_hash(&path).unwrap();
+        let library = Library::open(dir.path().join("db")).unwrap();
+        let old = Track {
+            id: "moved".into(),
+            path: dir.path().join("gone.wav").to_string_lossy().into(),
+            file_size: 8,
+            content_hash: hash,
+            ..Default::default()
+        };
+        for track in [
+            Track {
+                id: "stream".into(),
+                path: "source://test/a".into(),
+                content_hash: String::new(),
+                ..old.clone()
+            },
+            Track {
+                id: "cue".into(),
+                path: "cue#1".into(),
+                cue: Some(Default::default()),
+                ..old.clone()
+            },
+            Track {
+                id: "same_size".into(),
+                path: "gone2.wav".into(),
+                content_hash: "different".into(),
+                ..old.clone()
+            },
+            Track {
+                id: "exists".into(),
+                path: path.to_string_lossy().into(),
+                ..old.clone()
+            },
+        ] {
+            library.upsert(&track).unwrap();
+        }
+        let lookup =
+            || moved_before_quick_hashes(&*library.connection().unwrap(), &path, 8).unwrap();
+        assert!(lookup().is_none());
+        library.upsert(&old).unwrap();
+        assert_eq!(lookup().unwrap().id, old.id);
+    }
+
     #[test]
     fn imports_incrementally_and_preserves_identity_on_move() {
         let dir = tempfile::tempdir().unwrap();
