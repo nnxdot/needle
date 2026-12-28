@@ -117,6 +117,7 @@ impl std::fmt::Debug for ConnectionPool {
 /// whenever it is not inside an open transaction.
 pub struct PooledConnection {
     conn: Option<Connection>,
+    cancellable: bool,
     pool: Arc<ConnectionPool>,
 }
 
@@ -135,11 +136,15 @@ impl DerefMut for PooledConnection {
 
 impl Drop for PooledConnection {
     fn drop(&mut self) {
-        if let Some(conn) = self.conn.take()
+        if let Some(mut conn) = self.conn.take()
             && conn.is_autocommit()
             && let Ok(mut idle) = self.pool.idle.lock()
             && idle.len() < MAX_POOLED_CONNECTIONS
         {
+            if self.cancellable && conn.progress_handler(0, None::<fn() -> bool>).is_err() {
+                // A connection still carrying the old request must never be reused.
+                return;
+            }
             idle.push(conn);
         }
     }
@@ -148,6 +153,7 @@ impl Drop for PooledConnection {
 #[derive(Clone, Debug)]
 pub struct Library {
     pub directory: PathBuf,
+    request: Option<(Arc<std::sync::atomic::AtomicU64>, u64)>,
     pool: Arc<ConnectionPool>,
 }
 /// Where a playlist save went: saved as asked, or (with `note`) somewhere else too.
@@ -205,7 +211,11 @@ impl Library {
             path: directory.join("library.db"),
             idle: Mutex::new(Vec::new()),
         });
-        let library = Self { directory, pool };
+        let library = Self {
+            directory,
+            pool,
+            request: None,
+        };
         std::fs::create_dir_all(library.directory.join("artwork"))?;
         std::fs::create_dir_all(library.directory.join("backups"))?;
         let db = library.connection()?;
@@ -276,14 +286,44 @@ impl Library {
         crate::find::migrate(&db)?;
         Ok(library)
     }
+    /// Scope cancellation to this read request, including its parallel queries.
+    /// Each SQLite hook is unregistered before its connection can be reused.
+    pub fn with_cancel(
+        &self,
+        generation: Arc<std::sync::atomic::AtomicU64>,
+        expected: u64,
+    ) -> Self {
+        Self {
+            request: Some((generation, expected)),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn canceled(&self) -> bool {
+        self.request.as_ref().is_some_and(|(generation, expected)| {
+            generation.load(std::sync::atomic::Ordering::Relaxed) != *expected
+        })
+    }
+
+    fn checkout(&self, mut conn: Connection) -> Result<PooledConnection> {
+        if let Some((generation, expected)) = self.request.clone() {
+            conn.progress_handler(
+                2000,
+                Some(move || generation.load(std::sync::atomic::Ordering::Relaxed) != expected),
+            )?;
+        }
+        Ok(PooledConnection {
+            conn: Some(conn),
+            cancellable: self.request.is_some(),
+            pool: Arc::clone(&self.pool),
+        })
+    }
+
     pub fn connection(&self) -> Result<PooledConnection> {
         if let Ok(mut idle) = self.pool.idle.lock()
             && let Some(conn) = idle.pop()
         {
-            return Ok(PooledConnection {
-                conn: Some(conn),
-                pool: Arc::clone(&self.pool),
-            });
+            return self.checkout(conn);
         }
         let mut db = Connection::open(&self.pool.path)?;
         db.busy_handler(Some(wait_for_writer))?;
@@ -324,10 +364,7 @@ impl Library {
         db.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4096;",
         )?;
-        Ok(PooledConnection {
-            conn: Some(db),
-            pool: Arc::clone(&self.pool),
-        })
+        self.checkout(db)
     }
     /// Forgets the songs on this computer whose file is gone (marked missing) or is one of
     /// `broken` (files that can no longer be read). Songs from servers stay. Their playlists

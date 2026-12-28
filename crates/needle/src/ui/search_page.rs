@@ -386,12 +386,16 @@ impl AppView {
                 return;
             }
             std::thread::spawn(move || {
+                let library = library.with_cancel(wanted.clone(), generation);
                 let found = library.find_while(&text, limit, || {
                     wanted.load(std::sync::atomic::Ordering::Relaxed) == generation
                 });
                 let found = match found {
                     Ok(None) => return,
                     Ok(Some(found)) => Ok(Box::new(found)),
+                    Err(_) if wanted.load(std::sync::atomic::Ordering::Relaxed) != generation => {
+                        return;
+                    }
                     Err(e) => Err(format!("{e:#}")),
                 };
                 let _ = sender.send(Event::Found(generation, tab, found));

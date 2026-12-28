@@ -415,12 +415,28 @@ impl Library {
         limit: usize,
         wanted: impl Fn() -> bool,
     ) -> Result<Option<Found>> {
+        if self.canceled() || !wanted() {
+            return Ok(None);
+        }
+        let result = self.find_request(query, limit, &wanted);
+        if self.canceled() {
+            return Ok(None);
+        }
+        result
+    }
+
+    fn find_request(
+        &self,
+        query: &str,
+        limit: usize,
+        wanted: &impl Fn() -> bool,
+    ) -> Result<Option<Found>> {
         let query = query.trim();
         if query.is_empty() {
             return Ok(Some(Found::default()));
         }
         let words = query.to_lowercase();
-        let Some(matches) = self.matches(query, &words, limit, &wanted)? else {
+        let Some(matches) = self.matches(query, &words, limit, wanted)? else {
             return Ok(None);
         };
         // The most played first, then the order the rule gives.
@@ -431,6 +447,9 @@ impl Library {
             .into_iter()
             .map(|song| song.2);
         let songs = self.tracks_by_ids(&shown.collect::<Vec<_>>())?;
+        if self.canceled() || !wanted() {
+            return Ok(None);
+        }
         let lyrics = || -> Result<_> {
             let lyrics = self.lyric_matches(query, limit)?;
             // The preview scans a bounded set, and missing songs can fill that set.
@@ -449,6 +468,9 @@ impl Library {
         } else {
             (Ok(vec![]), Ok(vec![]), lyrics())
         };
+        if self.canceled() || !wanted() {
+            return Ok(None);
+        }
         let (mut albums, mut artists, (lyrics, lyric_count)) = (albums?, artists?, lyrics?);
         albums.sort_by_key(|a| std::cmp::Reverse(a.play_count));
         artists.sort_by_key(|a| std::cmp::Reverse(a.play_count));
@@ -516,6 +538,9 @@ impl Library {
         let rule = crate::query::compile(query, chrono::Utc::now().timestamp())?;
         if rule.spread.is_some() {
             for t in self.search(query)? {
+                if self.canceled() {
+                    return Ok(None);
+                }
                 matches.add(words, &t.id, &t.title, t.play_count, t.missing);
             }
             return Ok(wanted().then_some(matches));
@@ -532,7 +557,7 @@ impl Library {
         while let Some(row) = rows.next()? {
             let (id, title) = (row.get_ref(0)?.as_str()?, row.get_ref(1)?.as_str()?);
             matches.add(words, id, title, row.get(2)?, row.get(3)?);
-            if matches.count % 1000 == 999 && !wanted() {
+            if matches.count % 1000 == 999 && (self.canceled() || !wanted()) {
                 return Ok(None);
             }
         }
@@ -648,6 +673,35 @@ mod tests {
                 .map(|r| r.2)
                 .collect::<Vec<_>>(),
             ["1", "2"]
+        );
+    }
+
+    #[test]
+    fn a_canceled_sql_query_does_not_interrupt_the_next_request() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        let epoch = Arc::new(AtomicU64::new(1));
+        let request = lib.with_cancel(epoch.clone(), 1);
+        let db = request.connection().unwrap();
+        epoch.store(2, Ordering::Relaxed);
+        let query = "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<50000) SELECT max(i) FROM n";
+        let failure = db.query_row(query, [], |r| r.get::<_, i64>(0)).unwrap_err();
+        assert_eq!(
+            failure.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::OperationInterrupted)
+        );
+        drop(db);
+        assert!(request.find_while("song", 5, || true).unwrap().is_none());
+        assert_eq!(
+            lib.connection()
+                .unwrap()
+                .query_row(query, [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            50000
         );
     }
 
