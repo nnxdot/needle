@@ -1855,14 +1855,18 @@ fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<
 mod tests {
     use super::*;
 
-    fn write_while_watching(library: &Library, audio: &Path) {
+    fn watch_change(library: &Library, change: impl FnOnce()) {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let _watcher = watch(library.clone(), move || {
             let _ = tx.try_send(());
         })
         .unwrap();
-        write_song(audio, 31);
+        change();
         rx.recv_timeout(std::time::Duration::from_secs(8)).unwrap();
+    }
+
+    fn write_while_watching(library: &Library, audio: &Path) {
+        watch_change(library, || write_song(audio, 31));
     }
 
     #[test]
@@ -2021,10 +2025,14 @@ mod tests {
     }
 
     fn sibling_cue_album() -> (tempfile::TempDir, PathBuf, Library) {
+        sibling_cue_album_at("live/show.wav")
+    }
+
+    fn sibling_cue_album_at(recording: &str) -> (tempfile::TempDir, PathBuf, Library) {
         let (directory, root, library) = music(&[]);
-        write_song(&root.join("live/show.wav"), 30);
+        write_song(&root.join(recording), 30);
         fs::create_dir(root.join("sheets")).unwrap();
-        write_sheet(&root.join("sheets/show.cue"), "../live/show.wav");
+        write_sheet(&root.join("sheets/show.cue"), &format!("../{recording}"));
         import(&library, &root, Default::default(), |_| {}).unwrap();
         assert_eq!(names(&library, ""), ["First", "Second"]);
         (directory, root, library)
@@ -2180,13 +2188,43 @@ mod tests {
         assert_eq!(names(&library, ""), ["First", "Second"]);
     }
 
+    fn check_released_recording(library: &Library, root: &Path, recording: &str) {
+        let visible = || {
+            library
+                .search("")
+                .unwrap()
+                .into_iter()
+                .filter(|track| !track.missing)
+                .map(|track| (PathBuf::from(track.path), track.title, track.cue))
+                .collect::<Vec<_>>()
+        };
+        let audio = root.join(recording).canonicalize().unwrap();
+        let whole = [(audio, "show".to_owned(), None)];
+        assert_eq!(visible(), whole, "after the watcher update");
+        import(library, root, Default::default(), |_| {}).unwrap();
+        assert_eq!(visible(), whole, "after a full scan");
+    }
+
     #[test]
     fn moving_a_cue_sheet_folder_out_releases_its_recording() {
-        let (directory, root, library) = sibling_cue_album();
-        let sheets = root.join("sheets");
-        fs::rename(&sheets, directory.path().join("away")).unwrap();
-        report(&library, &[(sheets, true)]);
-        check_watched_album(&library, &root, &["show"]);
+        for recording in ["live/audio/show.wav", "live/show.wav"] {
+            let (directory, root, library) = sibling_cue_album_at(recording);
+            let sheets = root.join("sheets");
+            fs::rename(&sheets, directory.path().join("away")).unwrap();
+            // Windows can report only the directory, with no event for show.cue.
+            report(&library, &[(sheets, true)]);
+            check_released_recording(&library, &root, recording);
+        }
+    }
+
+    #[test]
+    fn watching_a_cue_sheet_folder_move_restores_nested_audio_on_first_callback() {
+        let recording = "live/audio/show.wav";
+        let (directory, root, library) = sibling_cue_album_at(recording);
+        watch_change(&library, || {
+            fs::rename(root.join("sheets"), directory.path().join("away")).unwrap();
+        });
+        check_released_recording(&library, &root, recording);
     }
 
     #[test]
