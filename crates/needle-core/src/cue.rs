@@ -188,17 +188,38 @@ pub fn covered_files(root: &Path) -> HashSet<PathBuf> {
 /// The database separately tells us which recording each track used last time.
 #[derive(Default)]
 pub(crate) struct SheetIndex {
-    by_audio: HashMap<PathBuf, HashSet<PathBuf>>,
-    by_sheet: BTreeMap<PathBuf, HashSet<PathBuf>>,
+    by_audio: BTreeMap<RecordingKey, HashSet<PathBuf>>,
+    by_sheet: BTreeMap<PathBuf, IndexedSheet>,
+    pub retry: HashSet<PathBuf>,
 }
 
-// A recording may not exist yet, so canonicalize() cannot resolve "../" here.
-// Match by folder and stem to include the alternate extensions tried by locate().
-fn recording_key(path: &Path) -> PathBuf {
+struct IndexedSheet {
+    path: PathBuf,
+    keys: HashSet<RecordingKey>,
+}
+
+#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
+enum RecordingKey {
+    Exact(PathBuf),
+    Fallback(PathBuf),
+}
+
+// FILE may name a recording that doesn't exist yet. Match ordinary and verbatim
+// Windows paths and resolve ".." without needing to open the recording.
+fn path_key(path: &Path) -> PathBuf {
     use std::path::Component;
-    let mut key = path.to_owned();
+    #[cfg(windows)]
+    let path = {
+        let name = path.to_string_lossy().replace('/', r"\").to_lowercase();
+        match name.strip_prefix(r"\\?\unc\") {
+            Some(unc) => PathBuf::from(format!(r"\\{unc}")),
+            None => PathBuf::from(name.strip_prefix(r"\\?\").unwrap_or(&name)),
+        }
+    };
+    #[cfg(not(windows))]
+    let path = path.to_owned();
     if path.components().any(|part| part == Component::ParentDir) {
-        key.clear();
+        let mut key = PathBuf::new();
         for part in path.components() {
             if part == Component::ParentDir {
                 key.pop();
@@ -206,31 +227,38 @@ fn recording_key(path: &Path) -> PathBuf {
                 key.push(part);
             }
         }
+        return key;
     }
-    if let Some(stem) = path.file_stem() {
-        key.set_file_name(stem.to_string_lossy().to_lowercase());
-    }
-    #[cfg(windows)]
-    let key = PathBuf::from(key.to_string_lossy().to_lowercase());
-    key
+    path
+}
+
+fn fallback_key(folder: &Path, file: &Path) -> Option<RecordingKey> {
+    let stem = file.file_stem()?.to_string_lossy().to_lowercase();
+    Some(RecordingKey::Fallback(path_key(&folder.join(stem))))
 }
 
 impl SheetIndex {
-    pub fn discover(roots: &[String]) -> Self {
+    pub fn discover(_library: &Library, roots: &[String]) -> Self {
         let mut index = Self::default();
+        // A case-only rename while stopped leaves the old spelling in the library.
+        // Keep it until the sheet or one of its recordings is actually touched.
+        #[cfg(windows)]
+        let mut previous = active_names(_library).unwrap_or_default();
         for path in roots.iter().flat_map(|root| sheets_in(Path::new(root))) {
-            if let Ok(bytes) = fs::read(&path) {
-                index.replace(&path, &parse(&bytes));
-            }
+            #[cfg(windows)]
+            let path = previous.remove(&path_key(&path)).unwrap_or(path);
+            let _ = read_sheet(&path, Some(&mut index));
         }
         index
     }
 
     fn replace(&mut self, path: &Path, sheet: &Sheet) {
-        if let Some(keys) = self.by_sheet.remove(path) {
-            for key in keys {
+        self.retry.remove(path);
+        let name = path_key(path);
+        if let Some(previous) = self.by_sheet.remove(&name) {
+            for key in previous.keys {
                 let owners = self.by_audio.get_mut(&key).unwrap();
-                owners.remove(path);
+                owners.remove(&previous.path);
                 if owners.is_empty() {
                     self.by_audio.remove(&key);
                 }
@@ -239,10 +267,11 @@ impl SheetIndex {
         let Some(folder) = path.parent() else { return };
         let mut keys = HashSet::new();
         for file in sheet.recordings() {
-            keys.insert(recording_key(&folder.join(file)));
-            // The fallback is beside the sheet even for a nested FILE path.
-            if let Some(name) = Path::new(file).file_name() {
-                keys.insert(recording_key(&folder.join(name)));
+            let direct = folder.join(file);
+            keys.insert(RecordingKey::Exact(path_key(&direct)));
+            // Only locate()'s fallback looks beside the sheet for another extension.
+            if !direct.is_file() {
+                keys.extend(fallback_key(folder, Path::new(file)));
             }
         }
         if !keys.is_empty() {
@@ -252,23 +281,93 @@ impl SheetIndex {
                     .or_default()
                     .insert(path.to_owned());
             }
-            self.by_sheet.insert(path.to_owned(), keys);
+            self.by_sheet.insert(
+                name,
+                IndexedSheet {
+                    path: path.to_owned(),
+                    keys,
+                },
+            );
         }
     }
 
     pub fn candidates(&self, audio: &Path) -> impl Iterator<Item = &PathBuf> {
+        let exact = RecordingKey::Exact(path_key(audio));
+        let fallback = audio
+            .parent()
+            .and_then(|folder| fallback_key(folder, audio));
         self.by_audio
-            .get(&recording_key(audio))
+            .get(&exact)
             .into_iter()
+            .chain(fallback.and_then(|key| self.by_audio.get(&key)))
             .flatten()
     }
 
-    pub fn under<'a>(&'a self, folder: &'a Path) -> impl Iterator<Item = &'a PathBuf> {
-        self.by_sheet
-            .range(folder.to_owned()..)
-            .map(|(sheet, _)| sheet)
-            .take_while(move |sheet| sheet.starts_with(folder))
+    // Either end can disappear before a sheet has ever been imported. A fallback
+    // is always beside the sheet, so the sheet range already covers its folder.
+    pub fn under(&self, path: &Path) -> impl Iterator<Item = &PathBuf> {
+        let key = path_key(path);
+        let prefix = key.clone();
+        let sheets = self
+            .by_sheet
+            .range(key.clone()..)
+            .take_while(move |(name, _)| name.starts_with(&prefix))
+            .map(|(_, sheet)| &sheet.path);
+        let owners = self
+            .by_audio
+            .range(RecordingKey::Exact(key.clone())..)
+            .take_while(move |(name, _)| {
+                matches!(name, RecordingKey::Exact(file) if file.starts_with(&key))
+            })
+            .flat_map(|(_, sheets)| sheets);
+        sheets.chain(owners)
     }
+
+    #[cfg(windows)]
+    pub fn current_name(&self, library: &Library, path: &Path) -> Result<PathBuf> {
+        // A notification can include just the new spelling of an indexed sheet.
+        let old = self
+            .by_sheet
+            .get(&path_key(path))
+            .map_or(path, |sheet| &sheet.path);
+        Ok(renamed_sheet(library, old)?.unwrap_or_else(|| old.to_owned()))
+    }
+}
+
+#[cfg(windows)]
+fn active_names(library: &Library) -> Result<HashMap<PathBuf, PathBuf>> {
+    let db = library.connection()?;
+    // The partial index on cue.audio limits this to split tracks.
+    let mut statement = db.prepare(
+        "SELECT path FROM tracks WHERE json_extract(data,'$.cue.audio') IS NOT NULL AND missing=0",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut names = HashMap::new();
+    while let Some(row) = rows.next()? {
+        if let Some((sheet, _)) = row.get_ref(0)?.as_str()?.rsplit_once('#') {
+            names.insert(path_key(Path::new(sheet)), PathBuf::from(sheet));
+        }
+    }
+    Ok(names)
+}
+
+fn read_sheet(path: &Path, index: Option<&mut SheetIndex>) -> std::io::Result<(Vec<u8>, Sheet)> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            // A locked sheet may never get another notification of its own.
+            if let Some(index) = index {
+                index.retry.insert(path.to_owned());
+            }
+            return Err(e);
+        }
+    };
+    let sheet = parse(&bytes);
+    if let Some(index) = index {
+        index.replace(path, &sheet);
+    }
+    Ok((bytes, sheet))
 }
 
 /// Audio files these cue sheets split into tracks.
@@ -305,6 +404,35 @@ pub(crate) fn active_tracks(library: &Library, cue: &Path) -> Result<Vec<(String
     Ok(tracks)
 }
 
+/// On Windows the old spelling can still be opened after a case-only rename.
+/// Move its rows before importing the new spelling so IDs and history survive.
+#[cfg(windows)]
+pub(crate) fn renamed_sheet(library: &Library, old: &Path) -> Result<Option<PathBuf>> {
+    let Ok(actual) = old.canonicalize() else {
+        return Ok(None);
+    };
+    if actual == old || path_key(&actual) != path_key(old) {
+        return Ok(None);
+    }
+    let tracks = active_tracks(library, old)?;
+    let mut db = library.connection()?;
+    let tx = db.transaction()?;
+    for (path, _) in tracks {
+        let (_, number) = path.rsplit_once('#').unwrap();
+        let new = format!("{}#{number}", actual.display());
+        if tx.execute(
+            "UPDATE OR IGNORE tracks SET path=?2,data=json_set(data,'$.path',?2) WHERE path=?1",
+            [&path, &new],
+        )? == 0
+        {
+            // Both spellings may already be present from an earlier scan.
+            tx.execute("UPDATE tracks SET missing=1 WHERE path=?", [&path])?;
+        }
+    }
+    tx.commit()?;
+    Ok(Some(actual))
+}
+
 /// Add or update the songs of one cue sheet. Returns how many were new or changed.
 pub fn import_sheet(library: &Library, cue: &Path) -> Result<usize> {
     Ok(update_sheet(library, &cue.canonicalize()?, None)?.changed)
@@ -326,15 +454,7 @@ pub(crate) fn update_sheet(
     index: Option<&mut SheetIndex>,
 ) -> Result<SheetUpdate> {
     let folder = cue.parent().context("A cue sheet needs a folder")?;
-    let bytes = match fs::read(cue) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e.into()),
-    };
-    let sheet = parse(&bytes);
-    if let Some(index) = index {
-        index.replace(cue, &sheet);
-    }
+    let (bytes, sheet) = read_sheet(cue, index)?;
     // The later of two timestamps can mask edits to the other file.
     let sheet_hash = blake3::hash(&bytes).to_hex().to_string();
     let old = active_tracks(library, cue)?;
