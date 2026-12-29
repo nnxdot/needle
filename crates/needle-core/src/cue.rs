@@ -8,7 +8,7 @@ use lofty::{
     probe::Probe,
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -190,7 +190,8 @@ pub fn covered_files(root: &Path) -> HashSet<PathBuf> {
 pub(crate) struct SheetIndex {
     by_audio: BTreeMap<RecordingKey, HashSet<PathBuf>>,
     by_sheet: BTreeMap<PathBuf, IndexedSheet>,
-    pub retry: HashSet<PathBuf>,
+    locked: BTreeSet<PathBuf>,
+    last_retry: PathBuf,
 }
 
 struct IndexedSheet {
@@ -243,17 +244,43 @@ impl SheetIndex {
         // A case-only rename while stopped leaves the old spelling in the library.
         // Keep it until the sheet or one of its recordings is actually touched.
         #[cfg(windows)]
-        let mut previous = active_names(_library).unwrap_or_default();
+        let previous = PreviousSheets::load(_library).unwrap_or_default();
         for path in roots.iter().flat_map(|root| sheets_in(Path::new(root))) {
+            let path = path.as_path();
             #[cfg(windows)]
-            let path = previous.remove(&path_key(&path)).unwrap_or(path);
-            let _ = read_sheet(&path, Some(&mut index));
+            let path = previous.renamed(path).unwrap_or(path);
+            let _ = read_sheet(path, Some(&mut index));
         }
         index
     }
 
+    pub fn has_retries(&self) -> bool {
+        !self.locked.is_empty()
+    }
+
+    // Rotate past persistent locks. An unrelated edit pays for at most a few
+    // opens, and a failed open needs neither a database lookup nor a warning.
+    pub fn retry_batch(&mut self) -> Vec<PathBuf> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let mut batch: Vec<_> = self
+            .locked
+            .range::<PathBuf, _>((Excluded(&self.last_retry), Unbounded))
+            .chain(&self.locked)
+            .take(self.locked.len().min(8))
+            .cloned()
+            .collect();
+        if let Some(last) = batch.last() {
+            self.last_retry.clone_from(last);
+        }
+        batch.retain(|path| match fs::File::open(path) {
+            Err(e) if !sheet_gone(path, &e) => false,
+            _ => self.locked.remove(path),
+        });
+        batch
+    }
+
     fn replace(&mut self, path: &Path, sheet: &Sheet) {
-        self.retry.remove(path);
+        self.locked.remove(path);
         let name = path_key(path);
         if let Some(previous) = self.by_sheet.remove(&name) {
             for key in previous.keys {
@@ -335,30 +362,67 @@ impl SheetIndex {
 }
 
 #[cfg(windows)]
-fn active_names(library: &Library) -> Result<HashMap<PathBuf, PathBuf>> {
-    let db = library.connection()?;
-    // The partial index on cue.audio limits this to split tracks.
-    let mut statement = db.prepare(
-        "SELECT path FROM tracks WHERE json_extract(data,'$.cue.audio') IS NOT NULL AND missing=0",
-    )?;
-    let mut rows = statement.query([])?;
-    let mut names = HashMap::new();
-    while let Some(row) = rows.next()? {
-        if let Some((sheet, _)) = row.get_ref(0)?.as_str()?.rsplit_once('#') {
-            names.insert(path_key(Path::new(sheet)), PathBuf::from(sheet));
+#[derive(Default)]
+pub(crate) struct PreviousSheets(HashMap<PathBuf, (PathBuf, Option<String>)>);
+
+#[cfg(windows)]
+impl PreviousSheets {
+    pub fn load(library: &Library) -> Result<Self> {
+        let db = library.connection()?;
+        // The partial index on cue.audio limits this to split tracks.
+        let mut statement = db.prepare(
+            "SELECT path,missing,CASE WHEN missing THEN json_extract(data,'$.cue_sheet_hash') END
+             FROM tracks WHERE json_extract(data,'$.cue.audio') IS NOT NULL",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut names = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let Some((sheet, _)) = row.get_ref(0)?.as_str()?.rsplit_once('#') else {
+                continue;
+            };
+            let key = path_key(Path::new(sheet));
+            // A live spelling always wins over a retired one. A retired
+            // spelling needs a matching sheet hash before we reuse its ID.
+            if !row.get::<_, bool>(1)? {
+                names.insert(key, (PathBuf::from(sheet), None));
+            } else if let Some(hash) = row.get_ref(2)?.as_str_or_null()? {
+                names
+                    .entry(key)
+                    .or_insert_with(|| (PathBuf::from(sheet), Some(hash.to_owned())));
+            }
         }
+        Ok(Self(names))
     }
-    Ok(names)
+
+    pub fn renamed(&self, current: &Path) -> Option<&Path> {
+        let (old, hash) = self.0.get(&path_key(current))?;
+        if old == current {
+            return None;
+        }
+        if let Some(hash) = hash
+            && blake3::hash(&fs::read(current).ok()?).to_hex().as_str() != hash
+        {
+            return None;
+        }
+        Some(old)
+    }
+}
+
+fn sheet_gone(path: &Path, error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    ) || path.is_dir()
 }
 
 fn read_sheet(path: &Path, index: Option<&mut SheetIndex>) -> std::io::Result<(Vec<u8>, Sheet)> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) if sheet_gone(path, &e) => Vec::new(),
         Err(e) => {
             // A locked sheet may never get another notification of its own.
             if let Some(index) = index {
-                index.retry.insert(path.to_owned());
+                index.locked.insert(path.to_owned());
             }
             return Err(e);
         }
@@ -404,29 +468,81 @@ pub(crate) fn active_tracks(library: &Library, cue: &Path) -> Result<Vec<(String
     Ok(tracks)
 }
 
-/// On Windows the old spelling can still be opened after a case-only rename.
-/// Move its rows before importing the new spelling so IDs and history survive.
+#[cfg(windows)]
+pub(crate) fn changed_case(old: &Path) -> Option<PathBuf> {
+    let actual = old.canonicalize().ok()?;
+    (actual != old && path_key(&actual) == path_key(old)).then_some(actual)
+}
+
+/// Windows lets us open both spellings. Move the renamed sheet or directory
+/// before import, including missing track numbers and whole songs in the folder.
 #[cfg(windows)]
 pub(crate) fn renamed_sheet(library: &Library, old: &Path) -> Result<Option<PathBuf>> {
-    let Ok(actual) = old.canonicalize() else {
+    let Some(actual) = changed_case(old) else {
         return Ok(None);
     };
-    if actual == old || path_key(&actual) != path_key(old) {
-        return Ok(None);
-    }
-    let tracks = active_tracks(library, old)?;
+    let scope = old
+        .ancestors()
+        .zip(actual.ancestors())
+        .find(|(from, to)| from.parent() == to.parent())
+        .map_or(old, |(from, _)| from);
+    let separator = if scope == old {
+        '#'
+    } else {
+        std::path::MAIN_SEPARATOR
+    };
+    let (first, after) = crate::database::paths_inside(&scope.to_string_lossy(), separator);
     let mut db = library.connection()?;
     let tx = db.transaction()?;
-    for (path, _) in tracks {
-        let (_, number) = path.rsplit_once('#').unwrap();
-        let new = format!("{}#{number}", actual.display());
-        if tx.execute(
-            "UPDATE OR IGNORE tracks SET path=?2,data=json_set(data,'$.path',?2) WHERE path=?1",
-            [&path, &new],
-        )? == 0
+    let paths: Vec<(String, bool)> = tx
+        .prepare_cached(
+            "SELECT path,json_extract(data,'$.cue') IS NOT NULL
+             FROM tracks WHERE path>=?1 AND path<?2",
+        )?
+        .query_map([first, after], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let rename = |from: &str, to: &str| {
+        tx.prepare_cached(
+            "UPDATE tracks SET path=?2,data=json_set(data,'$.path',?2) WHERE path=?1",
+        )?
+        .execute([from, to])
+    };
+    for (path, split) in paths {
+        let file = if split {
+            let Some((sheet, _)) = path
+                .rsplit_once('#')
+                .filter(|(_, n)| n.parse::<i64>().is_ok())
+            else {
+                continue;
+            };
+            sheet
+        } else {
+            &path
+        };
+        let current = if Path::new(file) == old {
+            actual.clone()
+        } else if scope != old
+            && let Some(current) = changed_case(Path::new(file))
         {
-            // Both spellings may already be present from an earlier scan.
-            tx.execute("UPDATE tracks SET missing=1 WHERE path=?", [&path])?;
+            current
+        } else {
+            // A sheet removed in the same batch still needs its old recording lookup.
+            continue;
+        };
+        let new = format!("{}{}", current.display(), &path[file.len()..]);
+        if let Some(destination) = Library::track_by_path_on(&tx, &new)? {
+            if !destination.missing {
+                tx.execute("UPDATE tracks SET missing=1 WHERE path=?", [&path])?;
+                continue;
+            }
+            // Swap the retired row into the vacated spelling. Keep both IDs
+            // and let update_sheet see the recording the active row used.
+            let temporary = uuid::Uuid::new_v4().to_string();
+            rename(&new, &temporary)?;
+            rename(&path, &new)?;
+            rename(&temporary, &path)?;
+        } else {
+            rename(&path, &new)?;
         }
     }
     tx.commit()?;
@@ -442,7 +558,7 @@ pub fn import_sheet(library: &Library, cue: &Path) -> Result<usize> {
 #[derive(Default)]
 pub(crate) struct SheetUpdate {
     pub changed: usize,
-    pub released: HashSet<PathBuf>,
+    pub previous: HashSet<PathBuf>,
     pub covered: HashSet<PathBuf>,
 }
 
@@ -454,6 +570,7 @@ pub(crate) fn update_sheet(
     index: Option<&mut SheetIndex>,
 ) -> Result<SheetUpdate> {
     let folder = cue.parent().context("A cue sheet needs a folder")?;
+    let watching = index.is_some();
     let (bytes, sheet) = read_sheet(cue, index)?;
     // The later of two timestamps can mask edits to the other file.
     let sheet_hash = blake3::hash(&bytes).to_hex().to_string();
@@ -647,8 +764,8 @@ pub(crate) fn update_sheet(
                 [path],
             )?;
         }
-        if !update.covered.contains(Path::new(&audio)) {
-            update.released.insert(PathBuf::from(audio));
+        if watching {
+            update.previous.insert(PathBuf::from(audio));
         }
     }
     // A song imported earlier as the whole album file is now its tracks.
