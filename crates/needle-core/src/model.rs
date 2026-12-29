@@ -63,6 +63,9 @@ pub struct Track {
     pub metadata_version: u32,
     /// For a track of a CUE sheet: the stretch of the album file it plays.
     pub cue: Option<CueSpan>,
+    /// The sheet can change independently of the recording's modified_at and content_hash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cue_sheet_hash: Option<String>,
     /// For a song (or a music video) from a catalogue source: the source's own ids for its
     /// artist and album, and its other version. `None` for files and for older rows.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -155,17 +155,40 @@ fn locate(folder: &Path, name: &str) -> Option<PathBuf> {
         })
 }
 
-/// Audio files the cue sheets under `root` split into tracks; the scanner skips them as
-/// whole songs.
-pub fn covered_files(root: &Path) -> HashSet<PathBuf> {
-    let sheets: Vec<PathBuf> = walkdir::WalkDir::new(root)
+fn sheets_in(root: &Path) -> impl Iterator<Item = PathBuf> {
+    walkdir::WalkDir::new(root)
         .follow_links(false)
         .into_iter()
         .flatten()
+        .filter(|e| e.file_type().is_file())
         .map(|e| e.into_path())
         .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue")))
-        .collect();
-    covered_by(&sheets)
+}
+
+/// Audio files the cue sheets under this root split into tracks.
+pub fn covered_files(root: &Path) -> HashSet<PathBuf> {
+    covered_by(&sheets_in(root).collect::<Vec<_>>())
+}
+
+/// Discover sheets added or changed while the watcher was stopped. A sheet
+/// may live anywhere in the tree, including a sibling of the recording's folder.
+pub(crate) fn find_unindexed_sheets(library: &Library, root: &Path) -> Result<()> {
+    let db = library.connection()?;
+    let mut known = db.prepare_cached(
+        "SELECT 1 FROM tracks WHERE path>=?1 AND path<?2 AND missing=0
+         AND json_extract(data,'$.cue_sheet_hash')=?3",
+    )?;
+    let mut pending =
+        db.prepare_cached("INSERT OR IGNORE INTO pending_cue_sheets(path) VALUES(?)")?;
+    for path in sheets_in(root) {
+        let Ok(bytes) = fs::read(&path) else { continue };
+        let here = path.to_string_lossy();
+        let (first, after) = crate::database::paths_inside(&here, '#');
+        if !known.exists([first, after, blake3::hash(&bytes).to_hex().to_string()])? {
+            pending.execute([here])?;
+        }
+    }
+    Ok(())
 }
 
 /// Audio files these cue sheets split into tracks.
@@ -201,37 +224,79 @@ pub(crate) fn coverage(sheets: &[PathBuf]) -> (HashSet<PathBuf>, Vec<PathBuf>) {
     (covered, pending)
 }
 
+/// Active split tracks and their recordings. Limit the lookup to this sheet's
+/// "path#number" range, even when a file or directory name itself contains '#'.
+fn active_tracks(library: &Library, cue: &Path) -> Result<Vec<(String, String)>> {
+    let db = library.connection()?;
+    let (first, after) = crate::database::paths_inside(&cue.to_string_lossy(), '#');
+    let mut statement = db.prepare_cached(
+        "SELECT path, json_extract(data,'$.cue.audio') FROM tracks
+         WHERE path>=?1 AND path<?2 AND missing=0 AND json_extract(data,'$.cue') IS NOT NULL",
+    )?;
+    let mut tracks = Vec::new();
+    let mut rows = statement.query([&first, &after])?;
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(0)?;
+        if path
+            .strip_prefix(&first)
+            .is_some_and(|n| n.parse::<i64>().is_ok())
+        {
+            tracks.push((path, row.get(1)?));
+        }
+    }
+    Ok(tracks)
+}
+
 /// Add or update the songs of one cue sheet. Returns how many were new or changed.
 pub fn import_sheet(library: &Library, cue: &Path) -> Result<usize> {
-    let cue = cue.canonicalize()?;
+    Ok(update_sheet(library, &cue.canonicalize()?)?.changed)
+}
+
+/// A sheet can release recordings even when its track numbers stay the same.
+#[derive(Default)]
+pub(crate) struct SheetUpdate {
+    pub changed: usize,
+    pub released: HashSet<PathBuf>,
+    pub pending: bool,
+}
+
+/// A removed sheet has no entries left. Its tracks still carry the paths needed to
+/// restore whole recordings, including when the sheet's entire directory disappeared.
+pub(crate) fn update_sheet(library: &Library, cue: &Path) -> Result<SheetUpdate> {
     let folder = cue.parent().context("A cue sheet needs a folder")?;
-    let sheet = parse(&fs::read(&cue)?);
-    let cue_modified = fs::metadata(&cue)?
-        .modified()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as i64;
-    let mut changed = 0;
-    let mut seen = std::collections::HashSet::new();
+    let bytes = match fs::read(cue) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let sheet = parse(&bytes);
+    // The later of two timestamps can mask edits to the other file.
+    let sheet_hash = blake3::hash(&bytes).to_hex().to_string();
+    let old = active_tracks(library, cue)?;
+    let mut update = SheetUpdate::default();
+    let mut seen = HashSet::new();
     let mut recordings = std::collections::HashMap::new();
+    let mut covered = HashSet::new();
     let now = chrono::Utc::now().timestamp();
     for (i, entry) in sheet.tracks.iter().enumerate() {
         let Some(audio) = locate(folder, &entry.file).and_then(|p| p.canonicalize().ok()) else {
+            update.pending = true;
             continue;
         };
+        covered.insert(audio.clone());
         let audio_meta = fs::metadata(&audio)?;
-        let modified = cue_modified.max(
-            audio_meta
-                .modified()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos() as i64,
-        );
+        let modified = audio_meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as i64;
         let path = format!("{}#{}", cue.to_string_lossy(), entry.number);
         seen.insert(path.clone());
         let previous = library.track_by_path(&path)?;
         if previous.as_ref().is_some_and(|t| {
             t.modified_at == modified
+                && t.file_size == audio_meta.len() as i64
+                && t.cue_sheet_hash.as_ref() == Some(&sheet_hash)
                 && !t.missing
                 && t.cue
                     .as_ref()
@@ -371,6 +436,7 @@ pub fn import_sheet(library: &Library, cue: &Path) -> Result<usize> {
                 start: entry.start,
                 end,
             }),
+            cue_sheet_hash: Some(sheet_hash.clone()),
             metadata_version: crate::scan::METADATA_VERSION,
             ..Default::default()
         };
@@ -386,36 +452,27 @@ pub fn import_sheet(library: &Library, cue: &Path) -> Result<usize> {
             crate::scan::preserve_loudness(previous, &mut track);
         }
         library.upsert(&track)?;
-        changed += 1;
+        update.changed += 1;
     }
     // Keep retired entries (and their history) but make them unavailable.
     let db = library.connection()?;
-    let mut statement =
-        db.prepare("SELECT id,path FROM tracks WHERE json_extract(data,'$.cue') IS NOT NULL")?;
-    let old = statement
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let prefix = format!("{}#", cue.to_string_lossy());
-    for (id, path) in old {
-        if path
-            .strip_prefix(&prefix)
-            .is_some_and(|n| n.parse::<u32>().is_ok())
-            && !seen.contains(&path)
-        {
-            changed += db.execute("UPDATE tracks SET missing=1 WHERE id=? AND missing=0", [id])?;
+    for (path, audio) in old {
+        if !seen.contains(&path) {
+            update.changed += db.execute(
+                "UPDATE tracks SET missing=1 WHERE path=? AND missing=0",
+                [path],
+            )?;
+        }
+        if !covered.contains(Path::new(&audio)) {
+            update.released.insert(PathBuf::from(audio));
         }
     }
     // A song imported earlier as the whole album file is now its tracks.
-    for entry in &sheet.tracks {
-        if let Some(audio) = locate(folder, &entry.file).and_then(|p| p.canonicalize().ok())
-            && let Some(whole) = library.track_by_path(&audio.to_string_lossy())?
-        {
-            library
-                .connection()?
-                .execute("DELETE FROM tracks WHERE id=?", [whole.id])?;
-        }
+    for audio in covered {
+        db.prepare_cached("DELETE FROM tracks WHERE path=?")?
+            .execute([audio.to_string_lossy()])?;
     }
-    Ok(changed)
+    Ok(update)
 }
 
 /// Upgrade legacy size-based identities before a caller trusts them for association.
