@@ -150,36 +150,19 @@ pub struct ScanProgress {
     pub forgotten: usize,
 }
 
-pub fn import(
-    library: &Library,
+/// Collect a folder before importing anything. A sheet and its recording
+/// can arrive in different folders in the same watcher batch.
+fn folder_files(
     root: &Path,
-    cancel: Arc<AtomicBool>,
-    mut progress: impl FnMut(ScanProgress),
-) -> Result<ScanProgress> {
-    import_folder(library, root, true, &cancel, &mut progress)
-}
-
-/// Reads a music folder, or with `music_folder` off a folder inside one.
-fn import_folder(
-    library: &Library,
-    root: &Path,
-    music_folder: bool,
     cancel: &AtomicBool,
+    state: &mut ScanProgress,
     progress: &mut impl FnMut(ScanProgress),
-) -> Result<ScanProgress> {
-    let root = root
-        .canonicalize()
-        .with_context(|| format!("Cannot access {}", root.display()))?;
-    if !root.is_dir() {
-        bail!("Choose a music folder")
-    }
-    fs::read_dir(&root).context("Cannot read this music folder")?;
-    let mut state = ScanProgress::default();
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut files, mut sheets) = (vec![], vec![]);
     // Finding the files can take long on a big phone or network folder; the folder being
     // looked through is shown meanwhile.
     let mut shown = std::time::Instant::now();
-    for entry in walkdir::WalkDir::new(&root).follow_links(false) {
+    for entry in walkdir::WalkDir::new(root).follow_links(false) {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
@@ -209,24 +192,36 @@ fn import_folder(
             clean_copy(path);
             continue;
         }
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
-        {
+        if is_sheet(path) {
             sheets.push(path.to_path_buf());
-        } else if path
-            .extension()
-            .is_some_and(|e| EXTENSIONS.contains(&e.to_string_lossy().to_lowercase().as_str()))
-        {
+        } else if is_song(path) {
             files.push(path.to_path_buf());
         }
     }
+    state.current.clear();
+    (files, sheets)
+}
+
+pub fn import(
+    library: &Library,
+    root: &Path,
+    cancel: Arc<AtomicBool>,
+    mut progress: impl FnMut(ScanProgress),
+) -> Result<ScanProgress> {
+    let root = root
+        .canonicalize()
+        .with_context(|| format!("Cannot access {}", root.display()))?;
+    if !root.is_dir() {
+        bail!("Choose a music folder")
+    }
+    fs::read_dir(&root).context("Cannot read this music folder")?;
+    let mut state = ScanProgress::default();
+    let (mut files, sheets) = folder_files(&root, &cancel, &mut state, &mut progress);
     // Album files split by a CUE sheet are imported as the sheet's tracks, not as one song.
-    let (covered, pending_sheets) = crate::cue::coverage(&sheets);
+    let covered = crate::cue::covered_by(&sheets);
     if !covered.is_empty() {
         files.retain(|f| !f.canonicalize().is_ok_and(|p| covered.contains(&p)));
     }
-    state.current.clear();
     // What was just seen on disk: these need no second look below.
     let seen: std::collections::HashSet<String> = files
         .iter()
@@ -239,10 +234,10 @@ fn import_folder(
         library,
         files,
         &known,
-        cancel,
+        &cancel,
         &mut state,
         &mut broken,
-        progress,
+        &mut progress,
     )?;
     for sheet in sheets {
         if cancel.load(Ordering::Relaxed) {
@@ -259,11 +254,9 @@ fn import_folder(
             }
         }
     }
-    if music_folder {
-        library.add_root(&root.to_string_lossy())?;
-    }
+    library.add_root(&root.to_string_lossy())?;
     if !cancel.load(Ordering::Relaxed) {
-        mark_missing(library, &root, &seen, &pending_sheets)?;
+        mark_missing(library, &root, &seen)?;
         if library.settings().is_ok_and(|s| s.forget_missing) {
             state.forgotten = library.forget_missing(&broken)?;
         }
@@ -284,11 +277,7 @@ fn import_folder(
     ));
     // Each song's album artist under Settings' album rule (new songs, and songs read again).
     if state.imported > 0
-        && let Err(e) = if music_folder {
-            library.apply_album_rule()
-        } else {
-            library.apply_album_rule_in(&BTreeSet::from([root]))
-        }
+        && let Err(e) = library.apply_album_rule()
     {
         crate::logfile::warn(format!("The album rule: {e:#}"));
     }
@@ -298,12 +287,7 @@ fn import_folder(
 
 /// Songs under `root` whose file is gone are marked missing. Files the scan just saw are not
 /// asked about again, and only each song's path is read, so this stays quick.
-fn mark_missing(
-    library: &Library,
-    root: &Path,
-    seen: &std::collections::HashSet<String>,
-    pending_sheets: &[PathBuf],
-) -> Result<()> {
+fn mark_missing(library: &Library, root: &Path, seen: &HashSet<String>) -> Result<()> {
     let mut db = library.connection()?;
     // A file that went is its own path, and a folder that went is the range inside it.
     let here = root.to_string_lossy();
@@ -335,16 +319,6 @@ fn mark_missing(
     }
     // One save for all of them, made after the slow looks at the disk.
     let transaction = db.transaction()?;
-    // Replace only the unresolved sheets in the part of the tree we just scanned.
-    transaction.execute(
-        "DELETE FROM pending_cue_sheets WHERE path=?1 OR (path>=?2 AND path<?3)",
-        [&*here, &first, &after],
-    )?;
-    for sheet in pending_sheets {
-        transaction
-            .prepare_cached("INSERT INTO pending_cue_sheets(path) VALUES(?)")?
-            .execute([sheet.to_string_lossy()])?;
-    }
     for id in gone {
         transaction
             .prepare_cached("UPDATE tracks SET missing=1 WHERE id=?")?
@@ -472,6 +446,9 @@ fn import_files(
     broken: &mut Vec<String>,
     progress: &mut impl FnMut(ScanProgress),
 ) -> Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
     let workers = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
         .clamp(2, 8)
@@ -518,11 +495,16 @@ fn import_files(
                 }
             }
         });
-        let mut db = library.connection()?;
         let mut batch: Vec<Track> = vec![];
         let mut claimed = std::collections::HashSet::new();
         let mut written = std::time::Instant::now();
-        let mut flush = |batch: &mut Vec<Track>| -> Result<()> {
+        let flush = |batch: &mut Vec<Track>| -> Result<()> {
+            if batch.is_empty() {
+                return Ok(());
+            }
+            // On a single edit the reader has finished. Reuse its connection
+            // instead of opening a second one while waiting for the result.
+            let mut db = library.connection()?;
             let tx = db.transaction()?;
             for track in batch.drain(..) {
                 Library::upsert_on(&tx, &track)?;
@@ -1481,18 +1463,14 @@ pub fn watch(
     }
     std::thread::spawn(move || {
         // Start listening first so changes during discovery are queued too.
-        for root in roots {
-            if let Err(error) = crate::cue::find_unindexed_sheets(&worker_library, Path::new(&root))
-            {
-                crate::logfile::warn(format!("Finding CUE sheets in {root}: {error:#}"));
-            }
-        }
+        let mut index = crate::cue::SheetIndex::discover(&roots);
         while rx.recv().is_ok() {
             std::thread::sleep(std::time::Duration::from_millis(800));
             while rx.try_recv().is_ok() {}
             let seen = std::mem::take(&mut *changes.lock().unwrap_or_else(|e| e.into_inner()));
             if seen.lost {
                 if let Ok(roots) = worker_library.roots() {
+                    index = crate::cue::SheetIndex::discover(&roots);
                     for root in roots {
                         let _ = import(
                             &worker_library,
@@ -1504,7 +1482,7 @@ pub fn watch(
                 }
             } else if seen.paths.is_empty() {
                 continue;
-            } else if let Err(error) = import_changes(&worker_library, seen.paths) {
+            } else if let Err(error) = import_changes(&worker_library, seen.paths, &mut index) {
                 crate::logfile::warn(format!("Reading a change in a music folder: {error:#}"));
             }
             on_change();
@@ -1564,118 +1542,90 @@ fn is_picture(path: &Path) -> bool {
     })
 }
 
-/// Find the sheets affected by a change at either end of a recording.
-/// A directory move may arrive without any events for its contents.
-fn affected_sheets(
+/// Look up both ends of old relationships before a directory is replaced or
+/// retired. A directory event may be the only report for its entire subtree.
+fn active_sheets<'a>(
     library: &Library,
-    roots: &[PathBuf],
-    songs: &BTreeSet<PathBuf>,
-    folders: &BTreeSet<PathBuf>,
-    gone: &BTreeSet<PathBuf>,
+    songs: impl IntoIterator<Item = &'a PathBuf>,
+    folders: impl IntoIterator<Item = &'a PathBuf>,
 ) -> Result<BTreeSet<PathBuf>> {
-    let mut affected = BTreeSet::new();
     let db = library.connection()?;
-    // Missing rows keep their history but no longer own the recording.
-    let mut owners = db.prepare_cached(
-        "SELECT path FROM tracks WHERE missing=0 AND
-         (json_extract(data,'$.cue.audio') = ?1 OR
-          (json_extract(data,'$.cue.audio') >= ?2 AND json_extract(data,'$.cue.audio') < ?3))",
-    )?;
-    let mut removed = db.prepare_cached(
-        "SELECT path FROM tracks WHERE path>=?1 AND path<?2 AND missing=0
-         AND json_extract(data,'$.cue') IS NOT NULL",
-    )?;
-    let inside = |path: &Path| {
-        roots
-            .iter()
-            .any(|root| path.starts_with(root) && !folders.contains(root))
-    };
-    let mut add_tracks = |mut rows: rusqlite::Rows<'_>| -> Result<()> {
+    let mut sheets = BTreeSet::new();
+    let mut add = |mut rows: rusqlite::Rows<'_>| -> Result<()> {
         while let Some(row) = rows.next()? {
-            if let Some((sheet, _)) = row.get_ref(0)?.as_str()?.rsplit_once('#')
-                && inside(Path::new(sheet))
-            {
-                affected.insert(PathBuf::from(sheet));
+            if let Some((sheet, _)) = row.get_ref(0)?.as_str()?.rsplit_once('#') {
+                sheets.insert(PathBuf::from(sheet));
             }
         }
         Ok(())
     };
-    for path in songs
-        .iter()
-        .chain(folders)
-        .chain(gone)
-        .filter(|p| inside(p))
-    {
-        let here = path.to_string_lossy();
-        let (first, after) = crate::database::paths_inside(&here, std::path::MAIN_SEPARATOR);
-        add_tracks(owners.query([&*here, &first, &after])?)?;
-        if gone.contains(path) {
-            add_tracks(removed.query([first, after])?)?;
-        }
+    let mut owners = db.prepare_cached(
+        "SELECT path FROM tracks WHERE missing=0 AND json_extract(data,'$.cue.audio')=?",
+    )?;
+    for song in songs {
+        add(owners.query([song.to_string_lossy()])?)?;
     }
-    // Both new and edited recordings can resolve a pending sheet.
-    let mut pending =
-        db.prepare_cached("SELECT path FROM pending_cue_sheets WHERE path>=?1 AND path<?2")?;
-    for root in roots {
-        if folders.contains(root) || !songs.iter().chain(folders).any(|p| p.starts_with(root)) {
-            continue;
-        }
+    let mut under = db.prepare_cached(
+        "SELECT path FROM tracks WHERE missing=0 AND json_extract(data,'$.cue') IS NOT NULL
+         AND path>=?1 AND path<?2
+         UNION ALL
+         SELECT path FROM tracks WHERE missing=0 AND json_extract(data,'$.cue.audio')>=?1
+         AND json_extract(data,'$.cue.audio')<?2",
+    )?;
+    for folder in folders {
         let (first, after) =
-            crate::database::paths_inside(&root.to_string_lossy(), std::path::MAIN_SEPARATOR);
-        for row in pending.query_map([first, after], |row| row.get::<_, String>(0))? {
-            let sheet = PathBuf::from(row?);
-            if !affected.contains(&sheet)
-                && crate::cue::covered_by(std::slice::from_ref(&sheet))
-                    .iter()
-                    .any(|audio| {
-                        songs.contains(audio) || audio.ancestors().any(|p| folders.contains(p))
-                    })
-            {
-                affected.insert(sheet);
-            }
-        }
+            crate::database::paths_inside(&folder.to_string_lossy(), std::path::MAIN_SEPARATOR);
+        add(under.query([first, after])?)?;
     }
-    Ok(affected)
+    Ok(sheets)
 }
 
-/// Update the whole batch before deciding which recordings to import as songs.
-/// A second sheet can still own a released recording or claim it in the same batch.
+/// A released recording can lead to another sheet, even one added while the
+/// watcher was stopped. Finish the batch before importing whole recordings.
 fn update_sheets(
     library: &Library,
     roots: &[PathBuf],
-    sheets: &BTreeSet<PathBuf>,
+    index: &mut crate::cue::SheetIndex,
+    mut sheets: BTreeSet<PathBuf>,
     songs: &mut BTreeSet<PathBuf>,
-) -> Result<bool> {
-    let db = library.connection()?;
-    let mut changed = false;
-    for sheet in sheets {
-        let update = match crate::cue::update_sheet(library, sheet) {
+) -> Result<BTreeSet<PathBuf>> {
+    let inside = |path: &Path| roots.iter().any(|root| path.starts_with(root));
+    for song in songs.iter() {
+        sheets.extend(index.candidates(song).cloned());
+    }
+    let mut changed = BTreeSet::new();
+    let mut visited = HashSet::new();
+    let mut covered = HashSet::new();
+    while let Some(sheet) = sheets.pop_first() {
+        if !inside(&sheet) || !visited.insert(sheet.clone()) {
+            continue;
+        }
+        let update = match crate::cue::update_sheet(library, &sheet, Some(index)) {
             Ok(update) => update,
             Err(error) => {
                 crate::logfile::warn(format!("Reading {}: {error:#}", sheet.display()));
+                // A temporarily locked sheet still owns its active recordings.
+                for (_, audio) in crate::cue::active_tracks(library, &sheet)? {
+                    covered.insert(PathBuf::from(audio));
+                }
                 continue;
             }
         };
-        changed |= update.changed > 0;
-        songs.extend(update.released.into_iter().filter(|path| {
-            roots.iter().any(|root| path.starts_with(root)) && is_song(path) && path.is_file()
-        }));
-        let sql = if update.pending {
-            "INSERT OR IGNORE INTO pending_cue_sheets(path) VALUES(?)"
-        } else {
-            "DELETE FROM pending_cue_sheets WHERE path=?"
-        };
-        db.prepare_cached(sql)?.execute([sheet.to_string_lossy()])?;
-    }
-    if !songs.is_empty() {
-        let mut owned = db.prepare_cached(
-            "SELECT 1 FROM tracks WHERE missing=0 AND json_extract(data,'$.cue.audio')=?",
-        )?;
-        for song in std::mem::take(songs) {
-            if !owned.exists([song.to_string_lossy()])? {
-                songs.insert(song);
-            }
+        if update.changed > 0 {
+            changed.insert(sheet);
         }
+        covered.extend(update.covered);
+        for audio in update.released {
+            if songs.contains(&audio) || !inside(&audio) || !is_song(&audio) || !audio.is_file() {
+                continue;
+            }
+            sheets.extend(index.candidates(&audio).cloned());
+            sheets.extend(active_sheets(library, [&audio], [])?);
+            songs.insert(audio);
+        }
+    }
+    for audio in covered {
+        songs.remove(&audio);
     }
     Ok(changed)
 }
@@ -1730,7 +1680,11 @@ fn refresh_folder_cover(library: &Library, folder: &Path) -> Result<()> {
 }
 
 /// Takes in only what changed: the songs named, the folders that came, and the songs that went.
-fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<()> {
+fn import_changes(
+    library: &Library,
+    changed: HashMap<PathBuf, bool>,
+    index: &mut crate::cue::SheetIndex,
+) -> Result<()> {
     // Songs on a drive that was unplugged are not gone, so a folder that cannot be read is left.
     let roots: Vec<PathBuf> = library
         .roots()?
@@ -1790,14 +1744,6 @@ fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<
     let scanned = |path: &Path| path.ancestors().any(|p| outermost.contains(p));
     songs.retain(|song| !scanned(song));
     gone.retain(|path| !scanned(path));
-    sheets.extend(affected_sheets(library, &roots, &songs, &outermost, &gone)?);
-    sheets.retain(|sheet| !scanned(sheet));
-    let cancel = AtomicBool::new(false);
-    for folder in &outermost {
-        if let Err(error) = import_folder(library, folder, false, &cancel, &mut |_| {}) {
-            crate::logfile::warn(format!("Reading {}: {error:#}", folder.display()));
-        }
-    }
     for folder in picture_folders {
         if let Err(error) = refresh_folder_cover(library, &folder) {
             crate::logfile::warn(format!(
@@ -1806,26 +1752,50 @@ fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<
             ));
         }
     }
-    if songs.is_empty() && gone.is_empty() && sheets.is_empty() {
+    if songs.is_empty() && gone.is_empty() && sheets.is_empty() && outermost.is_empty() {
         return Ok(());
     }
-    // A folder that arrived can itself contain a sheet covering another event.
-    let sheets_changed = (!sheets.is_empty() || !outermost.is_empty())
-        && update_sheets(library, &roots, &sheets, &mut songs)?;
-    let touched = songs
-        .iter()
-        .chain(&sheets)
-        .chain(&gone)
-        .filter_map(|path| path.parent().map(Path::to_path_buf))
-        .collect();
-    // A few songs are looked up one by one, and for many all that is known is read at once.
+    let trees = outermost.iter().chain(&gone);
+    sheets.extend(active_sheets(
+        library,
+        songs.iter().chain(&gone),
+        trees.clone(),
+    )?);
+    for folder in trees {
+        sheets.extend(index.under(folder).cloned());
+    }
+    let cancel = AtomicBool::new(false);
+    let mut state = ScanProgress::default();
+    let mut seen = HashSet::new();
     let mut known = HashMap::new();
     if songs.len() > 100 {
         for root in &roots {
             known.extend(known_files(library, root)?);
         }
     }
-    let (mut state, mut broken) = (ScanProgress::default(), vec![]);
+    for folder in &outermost {
+        let (files, found) = folder_files(folder, &cancel, &mut state, &mut |_| {});
+        if files.len() > 100 {
+            known.extend(known_files(library, folder)?);
+        }
+        seen.extend(
+            files
+                .iter()
+                .chain(&found)
+                .map(|p| p.to_string_lossy().into_owned()),
+        );
+        songs.extend(files);
+        sheets.extend(found);
+    }
+    let changed = update_sheets(library, &roots, index, sheets, &mut songs)?;
+    let touched = songs
+        .iter()
+        .chain(&changed)
+        .filter(|path| !scanned(path))
+        .filter_map(|path| path.parent().map(Path::to_path_buf))
+        .chain(outermost.iter().cloned())
+        .collect();
+    let mut broken = vec![];
     // New songs come first, so that a renamed file takes over its old record.
     import_files(
         library,
@@ -1836,8 +1806,8 @@ fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<
         &mut broken,
         &mut |_| {},
     )?;
-    for path in &gone {
-        mark_missing(library, path, &HashSet::new(), &[])?;
+    for path in gone.iter().chain(&outermost) {
+        mark_missing(library, path, &seen)?;
     }
     if library
         .settings()
@@ -1845,7 +1815,7 @@ fn import_changes(library: &Library, changed: HashMap<PathBuf, bool>) -> Result<
     {
         library.forget_missing(&broken)?;
     }
-    if state.imported > 0 || sheets_changed {
+    if state.imported > 0 || !changed.is_empty() {
         library.apply_album_rule_in(&touched)?;
     }
     Ok(())
@@ -1914,7 +1884,8 @@ mod tests {
     }
 
     fn report(library: &Library, changed: &[(PathBuf, bool)]) {
-        import_changes(library, changed.iter().cloned().collect()).unwrap();
+        let mut index = crate::cue::SheetIndex::discover(&library.roots().unwrap());
+        import_changes(library, changed.iter().cloned().collect(), &mut index).unwrap();
     }
 
     fn names(library: &Library, rule: &str) -> Vec<String> {
@@ -2056,6 +2027,128 @@ mod tests {
             report(&library, &[(root.join(reported), true), (audio, true)]);
             check_watched_album(&library, &root, &["First", "Second"]);
         }
+    }
+
+    #[test]
+    fn arriving_sibling_folders_agree_in_either_scan_order() {
+        for (sheets, recordings) in [("a", "z"), ("z", "a")] {
+            let (_directory, root, library) = music(&[]);
+            let mut index = crate::cue::SheetIndex::default();
+            let sheet = root.join(sheets).join("show.cue");
+            let audio = root.join(recordings).join("show.wav");
+            write_song(&audio, 30);
+            fs::create_dir(root.join(sheets)).unwrap();
+            write_sheet(&sheet, &format!("../{recordings}/show.wav"));
+            import_changes(
+                &library,
+                HashMap::from([(root.join(sheets), true), (root.join(recordings), true)]),
+                &mut index,
+            )
+            .unwrap();
+            assert_eq!(index.candidates(&audio).collect::<Vec<_>>(), [&sheet]);
+            check_watched_album(&library, &root, &["First", "Second"]);
+        }
+    }
+
+    #[test]
+    fn replacing_a_sheet_folder_releases_the_previous_recording() {
+        for replace_sheet in [true, false] {
+            let (directory, root, library) = sibling_cue_album();
+            write_song(&root.join("live/next.wav"), 31);
+            import(&library, &root, Default::default(), |_| {}).unwrap();
+            let sheets = root.join("sheets");
+            fs::rename(&sheets, directory.path().join("away")).unwrap();
+            fs::create_dir(&sheets).unwrap();
+            if replace_sheet {
+                write_sheet(&sheets.join("show.cue"), "../live/next.wav");
+            }
+            report(&library, &[(sheets, true)]);
+            if replace_sheet {
+                check_watched_album(&library, &root, &["First", "Second", "show"]);
+            } else {
+                check_watched_album(&library, &root, &["next", "show"]);
+            }
+        }
+    }
+
+    #[test]
+    fn arriving_exact_recording_replaces_the_fallback() {
+        let (_directory, root, library) = music(&["show.wav"]);
+        fs::create_dir(root.join("live")).unwrap();
+        write_sheet(&root.join("show.cue"), "live/show.wav");
+        import(&library, &root, Default::default(), |_| {}).unwrap();
+        let split_audio = || {
+            library
+                .search("")
+                .unwrap()
+                .into_iter()
+                .filter(|t| !t.missing)
+                .filter_map(|t| t.cue.map(|span| PathBuf::from(span.audio)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(split_audio(), vec![root.join("show.wav"); 2]);
+        let exact = root.join("live/show.wav");
+        write_while_watching(&library, &exact);
+        assert_eq!(split_audio(), vec![exact.clone(); 2]);
+        check_watched_album(&library, &root, &["First", "Second", "show"]);
+        assert_eq!(split_audio(), vec![exact; 2]);
+    }
+
+    #[test]
+    fn deleting_a_sheet_finds_another_owner_added_while_stopped() {
+        let (_directory, root, library) = sibling_cue_album();
+        let other = root.join("live/alternate.cue");
+        write_sheet(&other, "show.wav");
+        rename_first_track(&other);
+        watch_change(&library, || {
+            fs::remove_file(root.join("sheets/show.cue")).unwrap()
+        });
+        check_watched_album(&library, &root, &["Changed", "Second"]);
+    }
+
+    #[test]
+    fn legacy_sheets_are_not_rechecked_for_unrelated_edits() {
+        let (_directory, root, library) = sibling_cue_album();
+        let db = library.connection().unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE tracks SET data=json_remove(data,'$.cue_sheet_hash')",
+                []
+            )
+            .unwrap(),
+            2
+        );
+        let mut index = crate::cue::SheetIndex::discover(&library.roots().unwrap());
+        let other = root.join("other/show.wav");
+        write_song(&other, 42);
+        assert_eq!(index.candidates(&other).count(), 0);
+        assert_eq!(index.candidates(&root.join("live/show.wav")).count(), 1);
+        import_changes(&library, HashMap::from([(other, false)]), &mut index).unwrap();
+        assert!(
+            library
+                .search("")
+                .unwrap()
+                .iter()
+                .all(|t| t.cue_sheet_hash.is_none())
+        );
+        check_watched_album(&library, &root, &["First", "Second", "show"]);
+    }
+
+    #[test]
+    fn watcher_forgets_pending_references_after_retarget_and_folder_removal() {
+        let (directory, root, library) = sibling_cue_album();
+        let mut index = crate::cue::SheetIndex::discover(&library.roots().unwrap());
+        let sheets = root.join("sheets");
+        let sheet = sheets.join("show.cue");
+        let next = root.join("other/next.wav");
+        write_sheet(&sheet, "../other/next.wav");
+        import_changes(&library, HashMap::from([(sheet, false)]), &mut index).unwrap();
+        assert_eq!(index.candidates(&root.join("live/show.wav")).count(), 0);
+        assert_eq!(index.candidates(&next).count(), 1);
+        fs::rename(&sheets, directory.path().join("away")).unwrap();
+        import_changes(&library, HashMap::from([(sheets, true)]), &mut index).unwrap();
+        assert_eq!(index.candidates(&next).count(), 0);
+        check_watched_album(&library, &root, &["show"]);
     }
 
     #[test]
@@ -2235,6 +2328,23 @@ mod tests {
         import(&library, &root, Default::default(), |_| {}).unwrap();
         fs::remove_file(&other).unwrap();
         report(&library, &[(other, true)]);
+        check_watched_album(&library, &root, &["First", "Second"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_sheet_keeps_its_recording_split() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_directory, root, library) = sibling_cue_album();
+        let lock = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(root.join("sheets/show.cue"))
+            .unwrap();
+        let audio = root.join("live/show.wav");
+        write_song(&audio, 32);
+        report(&library, &[(audio, false)]);
+        drop(lock);
         check_watched_album(&library, &root, &["First", "Second"]);
     }
 

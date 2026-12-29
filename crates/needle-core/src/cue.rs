@@ -8,7 +8,7 @@ use lofty::{
     probe::Probe,
 };
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -20,6 +20,20 @@ pub struct Sheet {
     pub genre: String,
     pub date: String,
     pub tracks: Vec<CueTrack>,
+}
+
+impl Sheet {
+    fn recordings(&self) -> HashSet<&str> {
+        self.tracks.iter().map(|t| t.file.as_str()).collect()
+    }
+
+    /// Resolve each FILE just once, including any search for another extension.
+    fn resolve(&self, folder: &Path) -> HashMap<&str, PathBuf> {
+        self.recordings()
+            .into_iter()
+            .filter_map(|file| Some((file, locate(folder, file)?.canonicalize().ok()?)))
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -170,63 +184,107 @@ pub fn covered_files(root: &Path) -> HashSet<PathBuf> {
     covered_by(&sheets_in(root).collect::<Vec<_>>())
 }
 
-/// Discover sheets added or changed while the watcher was stopped. A sheet
-/// may live anywhere in the tree, including a sibling of the recording's folder.
-pub(crate) fn find_unindexed_sheets(library: &Library, root: &Path) -> Result<()> {
-    let db = library.connection()?;
-    let mut known = db.prepare_cached(
-        "SELECT 1 FROM tracks WHERE path>=?1 AND path<?2 AND missing=0
-         AND json_extract(data,'$.cue_sheet_hash')=?3",
-    )?;
-    let mut pending =
-        db.prepare_cached("INSERT OR IGNORE INTO pending_cue_sheets(path) VALUES(?)")?;
-    for path in sheets_in(root) {
-        let Ok(bytes) = fs::read(&path) else { continue };
-        let here = path.to_string_lossy();
-        let (first, after) = crate::database::paths_inside(&here, '#');
-        if !known.exists([first, after, blake3::hash(&bytes).to_hex().to_string()])? {
-            pending.execute([here])?;
+/// What the sheets on disk name, including arrivals we have never imported.
+/// The database separately tells us which recording each track used last time.
+#[derive(Default)]
+pub(crate) struct SheetIndex {
+    by_audio: HashMap<PathBuf, HashSet<PathBuf>>,
+    by_sheet: BTreeMap<PathBuf, HashSet<PathBuf>>,
+}
+
+// A recording may not exist yet, so canonicalize() cannot resolve "../" here.
+// Match by folder and stem to include the alternate extensions tried by locate().
+fn recording_key(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut key = path.to_owned();
+    if path.components().any(|part| part == Component::ParentDir) {
+        key.clear();
+        for part in path.components() {
+            if part == Component::ParentDir {
+                key.pop();
+            } else {
+                key.push(part);
+            }
         }
     }
-    Ok(())
+    if let Some(stem) = path.file_stem() {
+        key.set_file_name(stem.to_string_lossy().to_lowercase());
+    }
+    #[cfg(windows)]
+    let key = PathBuf::from(key.to_string_lossy().to_lowercase());
+    key
+}
+
+impl SheetIndex {
+    pub fn discover(roots: &[String]) -> Self {
+        let mut index = Self::default();
+        for path in roots.iter().flat_map(|root| sheets_in(Path::new(root))) {
+            if let Ok(bytes) = fs::read(&path) {
+                index.replace(&path, &parse(&bytes));
+            }
+        }
+        index
+    }
+
+    fn replace(&mut self, path: &Path, sheet: &Sheet) {
+        if let Some(keys) = self.by_sheet.remove(path) {
+            for key in keys {
+                let owners = self.by_audio.get_mut(&key).unwrap();
+                owners.remove(path);
+                if owners.is_empty() {
+                    self.by_audio.remove(&key);
+                }
+            }
+        }
+        let Some(folder) = path.parent() else { return };
+        let mut keys = HashSet::new();
+        for file in sheet.recordings() {
+            keys.insert(recording_key(&folder.join(file)));
+            // The fallback is beside the sheet even for a nested FILE path.
+            if let Some(name) = Path::new(file).file_name() {
+                keys.insert(recording_key(&folder.join(name)));
+            }
+        }
+        if !keys.is_empty() {
+            for key in &keys {
+                self.by_audio
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(path.to_owned());
+            }
+            self.by_sheet.insert(path.to_owned(), keys);
+        }
+    }
+
+    pub fn candidates(&self, audio: &Path) -> impl Iterator<Item = &PathBuf> {
+        self.by_audio
+            .get(&recording_key(audio))
+            .into_iter()
+            .flatten()
+    }
+
+    pub fn under<'a>(&'a self, folder: &'a Path) -> impl Iterator<Item = &'a PathBuf> {
+        self.by_sheet
+            .range(folder.to_owned()..)
+            .map(|(sheet, _)| sheet)
+            .take_while(move |sheet| sheet.starts_with(folder))
+    }
 }
 
 /// Audio files these cue sheets split into tracks.
 pub fn covered_by(sheets: &[PathBuf]) -> HashSet<PathBuf> {
-    coverage(sheets).0
-}
-
-/// A sheet can cover some recordings while it still waits for others to arrive.
-pub(crate) fn coverage(sheets: &[PathBuf]) -> (HashSet<PathBuf>, Vec<PathBuf>) {
     let mut covered = HashSet::new();
-    let mut pending = Vec::new();
     for path in sheets {
         let Ok(bytes) = fs::read(path) else { continue };
         let folder = path.parent().unwrap_or(Path::new("."));
-        let mut missing = false;
-        let sheet = parse(&bytes);
-        let mut recordings = HashSet::new();
-        for track in &sheet.tracks {
-            // A missing recording can require a directory search for another extension.
-            if !recordings.insert(&track.file) {
-                continue;
-            }
-            if let Some(file) = locate(folder, &track.file).and_then(|p| p.canonicalize().ok()) {
-                covered.insert(file);
-            } else {
-                missing = true;
-            }
-        }
-        if missing {
-            pending.push(path.clone());
-        }
+        covered.extend(parse(&bytes).resolve(folder).into_values());
     }
-    (covered, pending)
+    covered
 }
 
 /// Active split tracks and their recordings. Limit the lookup to this sheet's
 /// "path#number" range, even when a file or directory name itself contains '#'.
-fn active_tracks(library: &Library, cue: &Path) -> Result<Vec<(String, String)>> {
+pub(crate) fn active_tracks(library: &Library, cue: &Path) -> Result<Vec<(String, String)>> {
     let db = library.connection()?;
     let (first, after) = crate::database::paths_inside(&cue.to_string_lossy(), '#');
     let mut statement = db.prepare_cached(
@@ -249,7 +307,7 @@ fn active_tracks(library: &Library, cue: &Path) -> Result<Vec<(String, String)>>
 
 /// Add or update the songs of one cue sheet. Returns how many were new or changed.
 pub fn import_sheet(library: &Library, cue: &Path) -> Result<usize> {
-    Ok(update_sheet(library, &cue.canonicalize()?)?.changed)
+    Ok(update_sheet(library, &cue.canonicalize()?, None)?.changed)
 }
 
 /// A sheet can release recordings even when its track numbers stay the same.
@@ -257,12 +315,16 @@ pub fn import_sheet(library: &Library, cue: &Path) -> Result<usize> {
 pub(crate) struct SheetUpdate {
     pub changed: usize,
     pub released: HashSet<PathBuf>,
-    pub pending: bool,
+    pub covered: HashSet<PathBuf>,
 }
 
 /// A removed sheet has no entries left. Its tracks still carry the paths needed to
 /// restore whole recordings, including when the sheet's entire directory disappeared.
-pub(crate) fn update_sheet(library: &Library, cue: &Path) -> Result<SheetUpdate> {
+pub(crate) fn update_sheet(
+    library: &Library,
+    cue: &Path,
+    index: Option<&mut SheetIndex>,
+) -> Result<SheetUpdate> {
     let folder = cue.parent().context("A cue sheet needs a folder")?;
     let bytes = match fs::read(cue) {
         Ok(bytes) => bytes,
@@ -270,21 +332,22 @@ pub(crate) fn update_sheet(library: &Library, cue: &Path) -> Result<SheetUpdate>
         Err(e) => return Err(e.into()),
     };
     let sheet = parse(&bytes);
+    if let Some(index) = index {
+        index.replace(cue, &sheet);
+    }
     // The later of two timestamps can mask edits to the other file.
     let sheet_hash = blake3::hash(&bytes).to_hex().to_string();
     let old = active_tracks(library, cue)?;
     let mut update = SheetUpdate::default();
     let mut seen = HashSet::new();
-    let mut recordings = std::collections::HashMap::new();
-    let mut covered = HashSet::new();
+    let files = sheet.resolve(folder);
+    let mut recordings = HashMap::new();
     let now = chrono::Utc::now().timestamp();
     for (i, entry) in sheet.tracks.iter().enumerate() {
-        let Some(audio) = locate(folder, &entry.file).and_then(|p| p.canonicalize().ok()) else {
-            update.pending = true;
+        let Some(audio) = files.get(entry.file.as_str()) else {
             continue;
         };
-        covered.insert(audio.clone());
-        let audio_meta = fs::metadata(&audio)?;
+        let audio_meta = fs::metadata(audio)?;
         let modified = audio_meta
             .modified()?
             .duration_since(std::time::UNIX_EPOCH)
@@ -306,7 +369,7 @@ pub(crate) fn update_sheet(library: &Library, cue: &Path) -> Result<SheetUpdate>
             continue;
         }
         // Whole-file facts come from the audio file itself.
-        let (properties, tags) = match Probe::open(&audio).and_then(|p| p.read()) {
+        let (properties, tags) = match Probe::open(audio).and_then(|p| p.read()) {
             Ok(tagged) => {
                 let properties = tagged.properties().clone();
                 (
@@ -366,10 +429,10 @@ pub(crate) fn update_sheet(library: &Library, cue: &Path) -> Result<SheetUpdate>
         } else {
             entry.performer.clone()
         };
-        let recording = match recordings.entry(audio.clone()) {
+        let recording = match recordings.entry(audio) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
-                e.insert(crate::scan::full_hash(&audio)?)
+                e.insert(crate::scan::full_hash(audio)?)
             }
         };
         let identity = format!(
@@ -446,7 +509,7 @@ pub(crate) fn update_sheet(library: &Library, cue: &Path) -> Result<SheetUpdate>
                 .analysis_audio_hash
                 .as_ref()
                 .is_some_and(|identity| {
-                    crate::scan::audio_identity(&audio).ok().as_ref() == Some(identity)
+                    crate::scan::audio_identity(audio).ok().as_ref() == Some(identity)
                 })
         {
             crate::scan::preserve_loudness(previous, &mut track);
@@ -454,6 +517,7 @@ pub(crate) fn update_sheet(library: &Library, cue: &Path) -> Result<SheetUpdate>
         library.upsert(&track)?;
         update.changed += 1;
     }
+    update.covered = files.into_values().collect();
     // Keep retired entries (and their history) but make them unavailable.
     let db = library.connection()?;
     for (path, audio) in old {
@@ -463,12 +527,12 @@ pub(crate) fn update_sheet(library: &Library, cue: &Path) -> Result<SheetUpdate>
                 [path],
             )?;
         }
-        if !covered.contains(Path::new(&audio)) {
+        if !update.covered.contains(Path::new(&audio)) {
             update.released.insert(PathBuf::from(audio));
         }
     }
     // A song imported earlier as the whole album file is now its tracks.
-    for audio in covered {
+    for audio in &update.covered {
         db.prepare_cached("DELETE FROM tracks WHERE path=?")?
             .execute([audio.to_string_lossy()])?;
     }
