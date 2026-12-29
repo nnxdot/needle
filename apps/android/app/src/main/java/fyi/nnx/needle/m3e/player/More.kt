@@ -72,7 +72,7 @@ import fyi.nnx.needle.ui.Ui
 import fyi.nnx.needle.ui.VideoUi
 import fyi.nnx.needle.ui.addSourceSongs
 import fyi.nnx.needle.ui.asCatalogueSong
-import fyi.nnx.needle.ui.libraryWrite
+import fyi.nnx.needle.ui.ratingWrite
 import fyi.nnx.needle.ui.onComputer
 import fyi.nnx.needle.ui.openAlbumOf
 import fyi.nnx.needle.ui.openArtistOf
@@ -230,7 +230,7 @@ private fun Stars(song: Song) {
                     val want = if (stars == n) 0 else n
                     val was = stars
                     stars = want
-                    libraryWrite({ core.rate(song.id, want.toUByte()) }, { stars = was; showMessage("Could not rate it: ${it.message}") }) {
+                    ratingWrite(song, { core.rate(song.id, want.toUByte()) }, { stars = was; showMessage("Could not rate it: ${it.message}") }) {
                         showMessage(if (want == 0) "Stars taken off" else "Rated ${"★".repeat(want)}")
                     }
                 },

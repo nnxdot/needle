@@ -24,15 +24,9 @@ pub struct SourceIndex {
 
 impl SourceIndex {
     /// Read the library's streamed songs (on another thread).
-    pub fn read(library: &needle_core::database::Library) -> Self {
+    pub fn read(library: &needle_core::database::Library) -> Option<Self> {
         let mut index = Self::default();
-        let Ok(page) = library.search_page(
-            &format!("path starts with \"{}\"", needle_core::sources::SCHEME),
-            0,
-            500_000,
-        ) else {
-            return index;
-        };
+        let rows = library.source_rows().ok()?;
         let add = |slot: &mut (Option<ItemSource>, usize), source: &Option<ItemSource>| {
             if slot.1 == 0 {
                 slot.0 = source.clone();
@@ -41,8 +35,8 @@ impl SourceIndex {
             }
             slot.1 += 1;
         };
-        for track in page.tracks.iter().filter(|t| !t.missing) {
-            let source = catalogue::source_of(track);
+        for track in rows {
+            let source = Some(track.source);
             let by = if track.album_artist.is_empty() {
                 &track.artist
             } else {
@@ -58,7 +52,7 @@ impl SourceIndex {
                 &source,
             );
         }
-        index
+        Some(index)
     }
 
     /// The source of a library album or artist tile, when every one of its songs is from it.
@@ -189,10 +183,20 @@ impl super::AppView {
         }
         self.cat.sources_read = Some(std::time::Instant::now());
         let (library, sender) = (self.library.clone(), self.sender.clone());
+        let previous = self.cat.sources_revision;
         std::thread::spawn(move || {
-            let index = SourceIndex::read(&library);
+            let Ok(revision) = library.source_revision() else {
+                return;
+            };
+            if Some(revision) == previous {
+                return;
+            }
+            let Some(index) = SourceIndex::read(&library) else {
+                return;
+            };
             let _ = sender.send(super::Event::Catalogue(super::catalogue_ui::Msg::Sources(
                 Box::new(index),
+                revision,
             )));
         });
     }

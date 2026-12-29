@@ -493,7 +493,7 @@ impl AppView {
         self.playback
             .current
             .as_ref()
-            .map(|c| &c.track)
+            .map(|c| &*c.track)
             .filter(|t| video::shows_picture(t))
     }
 
@@ -1334,7 +1334,7 @@ impl AppView {
         if old_switch() || !offered() || !(self.big || self.immersive) || self.playback.loading {
             return;
         }
-        let Some(item) = self.playback.current.as_ref().map(|c| c.track.clone()) else {
+        let Some(item) = self.playback.current.as_ref().map(|c| (*c.track).clone()) else {
             return;
         };
         if self
@@ -1418,7 +1418,7 @@ impl AppView {
         if let Some(old) = self.end_fade() {
             self.video.to_drop.push(old);
         }
-        let Some(current) = self.playback.current.as_ref().map(|c| c.track.clone()) else {
+        let Some(current) = self.playback.current.as_ref().map(|c| (*c.track).clone()) else {
             return false;
         };
         let now = std::time::Instant::now();
@@ -1863,7 +1863,7 @@ impl AppView {
                 let mut track = catalogue::video_track(v);
                 track.artwork = small_cover(&track);
                 QueueItem {
-                    track,
+                    track: track.into(),
                     reason: reason.to_string(),
                 }
             })

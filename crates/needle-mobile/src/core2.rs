@@ -784,7 +784,7 @@ impl Needle {
                     .chain(state.queue.iter())
                     .find(|i| i.track.id == id)
                 {
-                    Some(item) => item.track.clone(),
+                    Some(item) => (*item.track).clone(),
                     None => {
                         return Ok(WaveformShape {
                             heights: vec![],

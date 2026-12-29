@@ -10,7 +10,7 @@ use crate::{
     model::Track,
 };
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{
     collections::HashSet,
     path::PathBuf,
@@ -27,15 +27,36 @@ pub const RULE_EXAMPLES: [(&str, &str); 5] = [
     ("Before 2000", "year < 2000"),
 ];
 
+/// From this many songs on, a search looks for albums, artists and lyrics at the same time.
+const SIDE_BY_SIDE: usize = 1000;
+
 /// Raised when what is kept for a song changes, so every song is read again.
 const VERSION: i64 = 1;
 
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS lyrics_text(track_id TEXT PRIMARY KEY, hash TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL);
+        "CREATE TABLE IF NOT EXISTS lyrics_text(track_id TEXT PRIMARY KEY, hash TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL, index_row INTEGER);
          CREATE VIRTUAL TABLE IF NOT EXISTS lyrics_fts USING fts5(text, track_id UNINDEXED, tokenize='trigram');
          CREATE TABLE IF NOT EXISTS recent_searches(kind TEXT NOT NULL, key TEXT NOT NULL, UNIQUE(kind,key));",
     )?;
+    let has_index_row = || -> rusqlite::Result<bool> {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('lyrics_text') WHERE name='index_row')",
+            [],
+            |row| row.get(0),
+        )
+    };
+    if !has_index_row()? {
+        let transaction = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+        // Another Needle may have opened the library since the first look.
+        if !has_index_row()? {
+            transaction.execute_batch(
+                "ALTER TABLE lyrics_text ADD COLUMN index_row INTEGER;
+                 UPDATE lyrics_text SET index_row=f.rowid FROM lyrics_fts f WHERE f.track_id=lyrics_text.track_id;",
+            )?;
+        }
+        transaction.commit()?;
+    }
     Ok(())
 }
 
@@ -100,6 +121,46 @@ fn closeness(name: &str, query: &str) -> u32 {
     }
 }
 
+/// The songs a search matches, read only as far as their places in the answer need it.
+#[derive(Default)]
+struct Matches {
+    any: bool,
+    count: usize,
+    limit: usize,
+    // The least played and latest in rule order is the first to be evicted.
+    songs: std::collections::BinaryHeap<(std::cmp::Reverse<i64>, usize, String)>,
+    /// The song whose title answers the search most closely: how closely, its plays, and its id.
+    best: Option<(u32, i64, String)>,
+}
+
+impl Matches {
+    fn add(&mut self, words: &str, id: &str, title: &str, plays: i64, missing: bool) {
+        self.any = true;
+        if missing {
+            return;
+        }
+        let rank = std::cmp::Reverse(plays);
+        if self.songs.len() < self.limit {
+            self.songs.push((rank, self.count, id.into()));
+        } else if let Some(mut worst) = self.songs.peek_mut()
+            && rank < worst.0
+        {
+            *worst = (rank, self.count, id.into());
+        }
+        self.count += 1;
+        let close = closeness(title, words);
+        let best = self.best.as_ref().map(|best| (best.0, best.1));
+        if close > 0 && best.is_none_or(|best| (close, plays) >= best) {
+            self.best = Some((close, plays, id.into()));
+        }
+    }
+}
+
+fn joined<T>(part: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    part.join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 /// The lyrics as plain text, one line each.
 fn words_of(lyrics: &Lyrics) -> String {
     if lyrics.lines.is_empty() {
@@ -121,17 +182,36 @@ impl Library {
         let text = lyrics.map(words_of).unwrap_or_default();
         let mut db = self.connection()?;
         let tx = db.transaction()?;
-        tx.execute("DELETE FROM lyrics_fts WHERE track_id=?", [&track.id])?;
-        tx.execute(
-            "INSERT INTO lyrics_text(track_id,hash,version,text) VALUES(?,?,?,?) ON CONFLICT(track_id) DO UPDATE SET hash=excluded.hash,version=excluded.version,text=excluded.text",
-            params![track.id, track.content_hash, VERSION, text],
-        )?;
+        // Finding an index row by its track id reads every row, so its number is kept.
+        let indexed: Option<Option<i64>> = tx
+            .query_row(
+                "SELECT index_row FROM lyrics_text WHERE track_id=? AND text<>''",
+                [&track.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(index_row) = indexed {
+            let removed = tx.execute(
+                "DELETE FROM lyrics_fts WHERE rowid=? AND track_id=?",
+                params![index_row, track.id],
+            )?;
+            // An older Needle wrote the row and did not keep its number.
+            if removed == 0 {
+                tx.execute("DELETE FROM lyrics_fts WHERE track_id=?", [&track.id])?;
+            }
+        }
+        let mut index_row = None;
         if !text.is_empty() {
             tx.execute(
                 "INSERT INTO lyrics_fts(text,track_id) VALUES(?,?)",
                 params![text, track.id],
             )?;
+            index_row = Some(tx.last_insert_rowid());
         }
+        tx.execute(
+            "INSERT INTO lyrics_text(track_id,hash,version,text,index_row) VALUES(?,?,?,?,?) ON CONFLICT(track_id) DO UPDATE SET hash=excluded.hash,version=excluded.version,text=excluded.text,index_row=excluded.index_row",
+            params![track.id, track.content_hash, VERSION, text, index_row],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -139,24 +219,44 @@ impl Library {
     /// Songs on this device whose own lyrics are not read yet (or changed since), at most
     /// `limit`.
     pub fn lyrics_unread(&self, limit: usize) -> Result<Vec<Track>> {
-        let ids: Vec<String> = self
-            .connection()?
-            .prepare(
-                "SELECT t.id FROM tracks t LEFT JOIN lyrics_text l ON l.track_id=t.id
-                 WHERE t.missing=0 AND t.path NOT LIKE 'source://%' AND t.path NOT LIKE 'http%'
-                 AND (l.track_id IS NULL OR l.version<>? OR l.hash<>t.content_hash) LIMIT ?",
-            )?
-            .query_map(params![VERSION, limit as i64], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        self.tracks_by_ids(&ids)
+        Ok(self.lyrics_after(i64::MIN, limit)?.0)
+    }
+
+    fn lyrics_after(&self, cursor: i64, limit: usize) -> Result<(Vec<Track>, i64)> {
+        let db = self.connection()?;
+        let mut stmt = db.prepare_cached(
+            "SELECT t.data,t.rating,t.play_count,t.last_played,t.missing,t.rowid FROM tracks t
+             LEFT JOIN lyrics_text l ON l.track_id=t.id
+             WHERE t.rowid>? AND t.missing=0 AND t.path NOT LIKE 'source://%' AND t.path NOT LIKE 'http%'
+             AND (l.track_id IS NULL OR l.version<>? OR l.hash<>t.content_hash)
+             ORDER BY t.rowid LIMIT ?",
+        )?;
+        let mut last = cursor;
+        let mut rows = stmt.query(params![cursor, VERSION, limit as i64])?;
+        let mut tracks = Vec::new();
+        while let Some(row) = rows.next()? {
+            last = row.get(5)?;
+            tracks.push(Self::row_track(row)?);
+        }
+        Ok((tracks, last))
     }
 
     /// Reads the own lyrics of up to `limit` songs not read yet. Returns how many it read.
     pub fn read_lyrics(&self, limit: usize) -> Result<usize> {
-        let tracks = self.lyrics_unread(limit)?;
+        let mut cursor = i64::MIN;
+        self.read_lyrics_after(limit, &mut cursor)
+    }
+
+    fn read_lyrics_after(&self, limit: usize, cursor: &mut i64) -> Result<usize> {
+        let (mut tracks, mut last) = self.lyrics_after(*cursor, limit)?;
+        if tracks.is_empty() && *cursor != i64::MIN {
+            // A file in the processed prefix could have changed during the sweep.
+            (tracks, last) = self.lyrics_after(i64::MIN, limit)?;
+        }
         for track in &tracks {
             self.keep_lyrics(track, crate::media::local_lyrics(track).as_ref())?;
         }
+        *cursor = last;
         Ok(tracks.len())
     }
 
@@ -305,52 +405,89 @@ impl Library {
     /// What `query` finds: songs, albums, and artists it matches (it may be a rule), lines of
     /// lyrics that hold it, and the best of them. `limit` of each, and how many there are.
     pub fn find(&self, query: &str, limit: usize) -> Result<Found> {
+        Ok(self.find_while(query, limit, || true)?.unwrap_or_default())
+    }
+
+    /// As [`Library::find`], but stops with `None` once `wanted` says a newer search is here.
+    pub fn find_while(
+        &self,
+        query: &str,
+        limit: usize,
+        wanted: impl Fn() -> bool,
+    ) -> Result<Option<Found>> {
+        if self.canceled() || !wanted() {
+            return Ok(None);
+        }
+        let result = self.find_request(query, limit, &wanted);
+        if self.canceled() {
+            return Ok(None);
+        }
+        result
+    }
+
+    fn find_request(
+        &self,
+        query: &str,
+        limit: usize,
+        wanted: &impl Fn() -> bool,
+    ) -> Result<Option<Found>> {
         let query = query.trim();
         if query.is_empty() {
-            return Ok(Found::default());
+            return Ok(Some(Found::default()));
         }
-        let mut songs = self.search(query)?;
-        let had_any = !songs.is_empty();
-        songs.retain(|t| !t.missing);
+        let words = query.to_lowercase();
+        let Some(matches) = self.matches(query, &words, limit, wanted)? else {
+            return Ok(None);
+        };
         // The most played first, then the order the rule gives.
-        songs.sort_by_key(|t| std::cmp::Reverse(t.play_count));
-        let mut albums = if had_any {
-            let mut a = self.albums(query)?;
-            a.sort_by_key(|a| std::cmp::Reverse(a.play_count));
-            a
-        } else {
-            Vec::new()
+        let song_count = matches.count;
+        let shown = matches
+            .songs
+            .into_sorted_vec()
+            .into_iter()
+            .map(|song| song.2);
+        let songs = self.tracks_by_ids(&shown.collect::<Vec<_>>())?;
+        if self.canceled() || !wanted() {
+            return Ok(None);
+        }
+        let lyrics = || -> Result<_> {
+            let lyrics = self.lyric_matches(query, limit)?;
+            // The preview scans a bounded set, and missing songs can fill that set.
+            let count = self.lyric_count(query)?.max(lyrics.len());
+            Ok((lyrics, count))
         };
-        let mut artists = if had_any {
-            let mut a = self.artists(query)?;
-            a.sort_by_key(|a| std::cmp::Reverse(a.play_count));
-            a
+        let (albums, artists, lyrics) = if song_count >= SIDE_BY_SIDE {
+            std::thread::scope(|scope| {
+                let albums = scope.spawn(|| self.albums(query));
+                let artists = scope.spawn(|| self.artists(query));
+                let lyrics = lyrics();
+                (joined(albums), joined(artists), lyrics)
+            })
+        } else if matches.any {
+            (self.albums(query), self.artists(query), lyrics())
         } else {
-            Vec::new()
+            (Ok(vec![]), Ok(vec![]), lyrics())
         };
-        let lyrics = self.lyric_matches(query, limit)?;
-        // The preview scans a bounded set, and missing songs can fill that set.
-        let lyric_count = self.lyric_count(query)?.max(lyrics.len());
-        let (song_count, album_count, artist_count) = (songs.len(), albums.len(), artists.len());
+        if self.canceled() || !wanted() {
+            return Ok(None);
+        }
+        let (mut albums, mut artists, (lyrics, lyric_count)) = (albums?, artists?, lyrics?);
+        albums.sort_by_key(|a| std::cmp::Reverse(a.play_count));
+        artists.sort_by_key(|a| std::cmp::Reverse(a.play_count));
+        let (album_count, artist_count) = (albums.len(), artists.len());
 
         // The best: a name that answers the search most closely; albums, then artists, then
         // songs when two answer as closely, and the most played of each.
-        let wanted = query.to_lowercase();
         let album = albums
             .iter()
-            .map(|a| (closeness(&a.album, &wanted), a))
+            .map(|a| (closeness(&a.album, &words), a))
             .filter(|(c, _)| *c > 0)
             .max_by_key(|(c, a)| (*c, a.play_count));
         let artist = artists
             .iter()
-            .map(|a| (closeness(&a.name, &wanted), a))
+            .map(|a| (closeness(&a.name, &words), a))
             .filter(|(c, _)| *c > 0)
             .max_by_key(|(c, a)| (*c, a.play_count));
-        let song = songs
-            .iter()
-            .map(|s| (closeness(&s.title, &wanted), s))
-            .filter(|(c, _)| *c > 0)
-            .max_by_key(|(c, s)| (*c, s.play_count));
         let mut best: Option<(u32, u32, Best)> = None;
         let mut offer = |score: u32, rank: u32, found: Best| {
             if best
@@ -366,13 +503,14 @@ impl Library {
         if let Some((c, a)) = artist {
             offer(c, 2, Best::Artist(a.clone()));
         }
-        if let Some((c, s)) = song {
-            offer(c, 1, Best::Song(Box::new(s.clone())));
+        if let Some((c, _, id)) = matches.best
+            && let Some(track) = self.track(&id)?
+        {
+            offer(c, 1, Best::Song(Box::new(track)));
         }
-        songs.truncate(limit);
         albums.truncate(limit);
         artists.truncate(limit);
-        Ok(Found {
+        Ok(Some(Found {
             best: best.map(|(_, _, b)| b),
             songs,
             albums,
@@ -382,7 +520,48 @@ impl Library {
             album_count,
             artist_count,
             lyric_count,
-        })
+        }))
+    }
+
+    /// Every song `query` matches; `None` once `wanted` says no.
+    fn matches(
+        &self,
+        query: &str,
+        words: &str,
+        limit: usize,
+        wanted: &impl Fn() -> bool,
+    ) -> Result<Option<Matches>> {
+        let mut matches = Matches {
+            limit,
+            ..Default::default()
+        };
+        let rule = crate::query::compile(query, chrono::Utc::now().timestamp())?;
+        if rule.spread.is_some() {
+            for t in self.search(query)? {
+                if self.canceled() {
+                    return Ok(None);
+                }
+                matches.add(words, &t.id, &t.title, t.play_count, t.missing);
+            }
+            return Ok(wanted().then_some(matches));
+        }
+        let db = self.connection()?;
+        let mut statement = db.prepare_cached(&format!(
+            "SELECT t.id,t.title,t.play_count,t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}",
+            rule.from(),
+            rule.filter(),
+            rule.order,
+            rule.limit
+        ))?;
+        let mut rows = statement.query(rusqlite::params_from_iter(rule.parameters))?;
+        while let Some(row) = rows.next()? {
+            let (id, title) = (row.get_ref(0)?.as_str()?, row.get_ref(1)?.as_str()?);
+            matches.add(words, id, title, row.get(2)?, row.get(3)?);
+            if matches.count % 1000 == 999 && (self.canceled() || !wanted()) {
+                return Ok(None);
+            }
+        }
+        Ok(wanted().then_some(matches))
     }
 }
 
@@ -403,9 +582,25 @@ pub fn start_reading_lyrics(library: Library) {
         .spawn(move || {
             // Not while Needle starts and its first scan runs.
             std::thread::sleep(Duration::from_secs(20));
+            let watcher = library.connection();
+            let mut settled = None;
+            let mut cursor = i64::MIN;
             loop {
-                let pause = match library.read_lyrics(40) {
-                    Ok(0) => Duration::from_secs(60),
+                // This number changes when any other connection saves: the same one means nothing new to read.
+                let saves: Option<i64> = watcher.as_ref().ok().and_then(|connection| {
+                    connection
+                        .query_row("PRAGMA data_version", [], |row| row.get(0))
+                        .ok()
+                });
+                if saves.is_some() && saves == settled {
+                    std::thread::sleep(Duration::from_secs(60));
+                    continue;
+                }
+                let pause = match library.read_lyrics_after(40, &mut cursor) {
+                    Ok(0) => {
+                        settled = saves;
+                        Duration::from_secs(60)
+                    }
                     Ok(_) => Duration::from_millis(250),
                     Err(problem) => {
                         crate::logfile::warn(format!("Reading lyrics for search: {problem:#}"));
@@ -457,6 +652,138 @@ mod tests {
             play_count: plays,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn bounded_song_matches_keep_first_rows_and_last_best_tie() {
+        let mut matches = Matches {
+            limit: 2,
+            ..Default::default()
+        };
+        for (i, plays) in [0, 3, 3, 3, 10].into_iter().enumerate() {
+            matches.add("hit", &i.to_string(), "hit", plays, i == 4);
+        }
+        assert_eq!(matches.count, 4);
+        assert_eq!(matches.best.unwrap().2, "3");
+        assert_eq!(
+            matches
+                .songs
+                .into_sorted_vec()
+                .into_iter()
+                .map(|r| r.2)
+                .collect::<Vec<_>>(),
+            ["1", "2"]
+        );
+    }
+
+    #[test]
+    fn a_canceled_sql_query_does_not_interrupt_the_next_request() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        let epoch = Arc::new(AtomicU64::new(1));
+        let request = lib.with_cancel(epoch.clone(), 1);
+        let db = request.connection().unwrap();
+        epoch.store(2, Ordering::Relaxed);
+        let query = "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<50000) SELECT max(i) FROM n";
+        let failure = db.query_row(query, [], |r| r.get::<_, i64>(0)).unwrap_err();
+        assert_eq!(
+            failure.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::OperationInterrupted)
+        );
+        drop(db);
+        assert!(request.find_while("song", 5, || true).unwrap().is_none());
+        assert_eq!(
+            lib.connection()
+                .unwrap()
+                .query_row(query, [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            50000
+        );
+    }
+
+    #[test]
+    #[ignore = "compares selection of 10k lyric documents, excluding writes"]
+    fn review_lyrics_sweep() {
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        let mut db = lib.connection().unwrap();
+        let tx = db.transaction().unwrap();
+        for n in 0..10000 {
+            let t = Track {
+                id: n.to_string(),
+                path: format!("/fixture/{n}"),
+                content_hash: format!("q1:{n}"),
+                ..Default::default()
+            };
+            Library::upsert_on(&tx, &t).unwrap();
+        }
+        tx.commit().unwrap();
+        let mut sweep = |advance: bool| {
+            db.execute("DELETE FROM lyrics_text", []).unwrap();
+            let mut cursor = i64::MIN;
+            let mut elapsed = Duration::ZERO;
+            let mut all = Vec::new();
+            loop {
+                let start = Instant::now();
+                let mut batch = if advance {
+                    let (mut batch, last) = lib.lyrics_after(cursor, 40).unwrap();
+                    if batch.is_empty() && cursor != i64::MIN {
+                        batch = lib.lyrics_after(i64::MIN, 40).unwrap().0;
+                    }
+                    cursor = last;
+                    batch
+                } else {
+                    let ids = db.prepare_cached(
+                        "SELECT t.id FROM tracks t LEFT JOIN lyrics_text l ON l.track_id=t.id
+                         WHERE t.missing=0 AND t.path NOT LIKE 'source://%' AND t.path NOT LIKE 'http%'
+                         AND (l.track_id IS NULL OR l.version<>? OR l.hash<>t.content_hash) LIMIT 40"
+                    ).unwrap().query_map([VERSION],|r| r.get(0)).unwrap().collect::<rusqlite::Result<Vec<String>>>().unwrap();
+                    lib.tracks_by_ids(&ids).unwrap()
+                };
+                elapsed += start.elapsed();
+                if batch.is_empty() {
+                    break;
+                }
+                let tx = db.transaction().unwrap();
+                for track in batch.drain(..) {
+                    tx.execute(
+                        "INSERT INTO lyrics_text(track_id,hash,version,text) VALUES(?,?,?,'')",
+                        params![track.id, track.content_hash, VERSION],
+                    )
+                    .unwrap();
+                    all.push(track.id);
+                }
+                tx.commit().unwrap();
+            }
+            assert_eq!(all.len(), 10000);
+            println!("10k lyrics including document reads, cursor={advance}: {elapsed:?}");
+            all
+        };
+        assert_eq!(sweep(false), sweep(true));
+    }
+
+    #[test]
+    fn lyric_sweep_wraps_to_changes_behind_the_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        let mut a = song(dir.path(), "a", "First", "Band", "Record", 0);
+        let b = song(dir.path(), "b", "Last", "Band", "Record", 0);
+        lib.upsert(&a).unwrap();
+        lib.upsert(&b).unwrap();
+        let mut cursor = i64::MIN;
+        assert_eq!(lib.read_lyrics_after(1, &mut cursor).unwrap(), 1);
+        a.content_hash = "changed".into();
+        lib.upsert(&a).unwrap();
+        assert_eq!(lib.read_lyrics_after(1, &mut cursor).unwrap(), 1);
+        assert!(kept(&lib, "b").is_some());
+        assert_eq!(lib.lyrics_unread(10).unwrap().len(), 1);
+        assert_eq!(lib.read_lyrics_after(1, &mut cursor).unwrap(), 1);
+        assert_eq!(lib.read_lyrics_after(1, &mut cursor).unwrap(), 0);
     }
 
     #[test]
@@ -533,6 +860,129 @@ mod tests {
         assert_eq!(library.lyrics_unread(10).unwrap().len(), 1);
         // Two letters are too few to look for.
         assert!(library.lyric_matches("ha", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_older_needle_and_this_one_keep_one_lyrics_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let library = Library::open(&data).unwrap();
+        let tracks =
+            ["a", "b", "c"].map(|id| song(dir.path(), id, id, "Mara Quinn", "Harbor Lights", 0));
+        for track in &tracks {
+            library.upsert(track).unwrap();
+        }
+        // The tables as an older Needle left them, with index rows in an order of their own.
+        library
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE lyrics_text; DROP TABLE lyrics_fts;
+                 CREATE TABLE lyrics_text(track_id TEXT PRIMARY KEY, hash TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL);
+                 CREATE VIRTUAL TABLE lyrics_fts USING fts5(text, track_id UNINDEXED, tokenize='trigram');
+                 INSERT INTO lyrics_text VALUES('a','h-a',1,'slow heat'),('b','h-b',1,''),('c','h-c',1,'cold river');
+                 INSERT INTO lyrics_fts(rowid,text,track_id) VALUES(7,'cold river','c'),(9,'slow heat','a');",
+            )
+            .unwrap();
+        drop(library);
+        let library = Library::open(&data).unwrap();
+        assert!(library.lyrics_unread(10).unwrap().is_empty());
+        let index = || -> Vec<(i64, String, String)> {
+            let connection = library.connection().unwrap();
+            let mut statement = connection
+                .prepare(
+                    "SELECT coalesce(l.index_row,0),f.track_id,f.text FROM lyrics_fts f
+                     JOIN lyrics_text l ON l.track_id=f.track_id ORDER BY f.track_id",
+                )
+                .unwrap();
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let row = |number: i64, id: &str, text: &str| (number, id.to_string(), text.to_string());
+        assert_eq!(
+            index(),
+            [row(9, "a", "slow heat"), row(7, "c", "cold river")]
+        );
+        let keep = |track: &Track, words: &str| {
+            let lyrics = Lyrics {
+                lines: vec![],
+                plain: words.into(),
+                instrumental: false,
+                source: crate::media::LyricsSource::Lrclib,
+                provider: String::new(),
+            };
+            library.keep_lyrics(track, Some(&lyrics)).unwrap();
+        };
+        keep(&tracks[0], "warm rain");
+        keep(&tracks[1], "warm rain too");
+        library.keep_lyrics(&tracks[2], None).unwrap();
+        assert_eq!(
+            index(),
+            [row(8, "a", "warm rain"), row(9, "b", "warm rain too")]
+        );
+        // An older Needle reads "a" again, so its number now belongs to another song or to none.
+        library
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "DELETE FROM lyrics_fts WHERE track_id IN ('a','b');
+                 INSERT INTO lyrics_fts(rowid,text,track_id) VALUES(8,'warm rain too','b'),(9,'early frost','a');
+                 UPDATE lyrics_text SET text='early frost' WHERE track_id='a';",
+            )
+            .unwrap();
+        keep(&tracks[0], "late sun");
+        assert_eq!(
+            index(),
+            [row(9, "a", "late sun"), row(9, "b", "warm rain too")]
+        );
+        keep(&tracks[1], "north wind");
+        let words = |query: &str| library.lyric_matches(query, 5).unwrap().len();
+        assert_eq!(words("late sun"), 1);
+        assert_eq!(words("north wind"), 1);
+        assert_eq!(words("warm rain") + words("early frost"), 0);
+    }
+
+    #[test]
+    fn a_newer_search_stops_an_older_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = Library::open(directory.path()).unwrap();
+        let first = song(
+            directory.path(),
+            "s",
+            "Ember",
+            "Glass Rivers",
+            "Slow Tide",
+            0,
+        );
+        {
+            let mut db = library.connection().unwrap();
+            let tx = db.transaction().unwrap();
+            for number in 0..2500 {
+                let track = Track {
+                    id: format!("s{number}"),
+                    path: format!("/{number}.flac"),
+                    ..first.clone()
+                };
+                Library::upsert_on(&tx, &track).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let asked = std::cell::Cell::new(0);
+        let stopped = library.find_while("ember", 5, || {
+            asked.set(asked.get() + 1);
+            asked.get() < 2
+        });
+        // The second look, still among the songs.
+        assert_eq!((stopped.unwrap(), asked.get()), (None, 2));
+        for rule in ["ember", "ember shuffle by album"] {
+            assert_eq!(library.find_while(rule, 5, || false).unwrap(), None);
+        }
+        let found = library.find_while("ember", 5, || true).unwrap();
+        assert_eq!(found, Some(library.find("ember", 5).unwrap()));
+        assert_eq!(found.unwrap().song_count, 2500);
     }
 
     #[test]

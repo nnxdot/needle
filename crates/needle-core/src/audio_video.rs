@@ -185,7 +185,7 @@ impl Worker {
         }
         self.clock
             .left_behind
-            .insert(active.track.id.clone(), active.track.clone());
+            .insert(active.track.id.clone(), (*active.track).clone());
         // The same second when the two REAL lengths are within 2 s; else the place found by
         // sound (DESIGN parts 16 and 20: a kept shift is only a first guess, checked).
         let length = active.track.duration;
@@ -206,7 +206,7 @@ impl Worker {
         // Playing in Needle's engine: the playing version goes on until the other is ready,
         // then the two blend (see `switch_run`).
         let item = QueueItem {
-            track: other.clone(),
+            track: other.clone().into(),
             reason: active.reason.clone(),
         };
         if self.smooth_switch(&active, item.clone(), place) {
@@ -264,7 +264,7 @@ impl Worker {
             self.finish_listen();
         }
         let mut items = vec![QueueItem {
-            track: other,
+            track: other.into(),
             reason: active.reason.clone(),
         }];
         items.extend(self.queue.tail());
@@ -298,11 +298,18 @@ pub(super) fn take_still(item: &mut QueueItem) -> bool {
     let Some(still) = video::kept_still(&item.track) else {
         return false;
     };
-    let ids = item.track.catalogue.get_or_insert_with(Default::default);
-    if ids.picture == still {
+    if item
+        .track
+        .catalogue
+        .as_ref()
+        .is_some_and(|ids| ids.picture == still)
+    {
         return false;
     }
-    ids.picture = still;
+    item.track
+        .catalogue
+        .get_or_insert_with(Default::default)
+        .picture = still;
     true
 }
 
@@ -398,7 +405,7 @@ impl Worker {
             .chain(self.queue.repeat_tail.iter())
             .find(|i| i.track.id == other.id && !i.track.title.is_empty());
         if let Some(item) = queued {
-            return with_pair(item.track.clone(), &other);
+            return with_pair((*item.track).clone(), &other);
         }
         let is_video = video::is_video(&other);
         let Some((source, id)) = other.source().map(|(s, i)| (s.to_string(), i)) else {
@@ -897,13 +904,13 @@ pub(super) mod tests {
             reason: "test".into(),
         };
         (
-            item(catalogue::song_track(&song)),
-            item(catalogue::video_track(&video)),
+            item(catalogue::song_track(&song).into()),
+            item(catalogue::video_track(&video).into()),
         )
     }
 
     fn playing_id(rig: &Rig) -> Option<String> {
-        rig.state().current.map(|c| c.track.id)
+        rig.state().current.map(|c| c.track.id.clone())
     }
 
     /// A music video's sound plays through the engine and counts as a play of the video; the
@@ -1093,7 +1100,7 @@ pub(super) mod tests {
     /// The item a switch goes to, else the one playing now (still opening, or on the output).
     fn now(w: &Worker) -> Track {
         if let Some(switching) = &w.switch.switching {
-            return switching.other.track.clone();
+            return (*switching.other.track).clone();
         }
         w.loading
             .as_ref()
@@ -1101,6 +1108,7 @@ pub(super) mod tests {
             .unwrap()
             .track
             .clone()
+            .into_track()
     }
 
     fn picture(track: &Track) -> &str {
@@ -1151,7 +1159,7 @@ pub(super) mod tests {
             track,
             reason: "test".into(),
         };
-        let video_item = item(catalogue::video_track(&video));
+        let video_item = item(catalogue::video_track(&video).into());
         let song_id = catalogue::song_track(&song).id;
         s.rig.run(Command::PlayAt(vec![video_item.clone()], 0));
         s.rig.until_active(&video_item.track.id);
@@ -1230,7 +1238,7 @@ pub(super) mod tests {
             video_id: "v8".into(),
             ..song.clone()
         };
-        let song8 = item(catalogue::song_track(&song8));
+        let song8 = item(catalogue::song_track(&song8).into());
         s.rig.run(Command::PlayAt(vec![song8.clone()], 0));
         s.rig.until_active(&song8.track.id);
         s.rig.run(Command::SwitchVersion);
@@ -1243,7 +1251,7 @@ pub(super) mod tests {
             song_id: "s9".into(),
             ..video
         };
-        let video9 = item(catalogue::video_track(&video9));
+        let video9 = item(catalogue::video_track(&video9).into());
         s.rig.run(Command::PlayAt(vec![video9.clone()], 0));
         s.rig.until_active(&video9.track.id);
         s.rig.run(Command::SwitchVersion);

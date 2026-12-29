@@ -109,7 +109,7 @@ struct RadioView: View {
             SectionTitle(title: "Quick mixes")
             LazyVGrid(columns: [GridItem(.adaptive(minimum: wide ? 180 : 150), spacing: wide ? 16 : 12)], spacing: wide ? 16 : 12) {
                 MixTile(title: "Shuffle all", detail: count(Int(songs), "song"), symbol: "shuffle", cover: covers["shuffle"]) {
-                    store.playIDs({ try $0.songs().map(\.id) }, shuffled: true)
+                    store.playIDs({ try $0.searchSongIds(query: "") }, shuffled: true)
                 }
                 MixTile(title: "Favorites", detail: favorites > 0 ? "\(count(favorites, "song")), shuffled" : "Heart songs to fill it", symbol: "heart.fill", cover: covers["favorites"]) {
                     store.playIDs({ try $0.favorites().map(\.id) }, shuffled: true)
@@ -141,11 +141,7 @@ extension Store {
     /// song when nothing has played yet.
     func startYourStation() {
         run { core in
-            let top = try core.stats(days: 30).topSongs.compactMap(\.songId)
-            let any = try core.songs().randomElement()?.id
-            // The first that can start one (a song whose file is gone cannot).
-            for id in top + [any].compactMap({ $0 }) where (try? core.startRadio(id: id)) != nil { return }
-            throw NeedleError.Failed(message: "Add music first")
+            try core.startRankedStation()
         }
         playedWhenReady()
     }
@@ -253,5 +249,13 @@ private struct MixTileLabel: View {
             let found = await PageColors.of(cover.path, seed: cover.seed)
             if !Task.isCancelled, found != look { withFade { look = found } }
         }
+    }
+}
+
+extension Needle {
+    func startRankedStation() throws {
+        for seed in try stationSeeds() where (try? startRadio(id: seed.id)) != nil { return }
+        if let fallback = try anySong(), (try? startRadio(id: fallback.id)) != nil { return }
+        throw NeedleError.Failed(message: "Add music first")
     }
 }

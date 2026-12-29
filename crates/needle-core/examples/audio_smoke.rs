@@ -53,11 +53,11 @@ fn main() -> anyhow::Result<()> {
     let player = Player::new(lib.clone());
     player.send(Command::Play(vec![
         QueueItem {
-            track: track.clone(),
+            track: track.clone().into(),
             reason: "Audio smoke test".into(),
         },
         QueueItem {
-            track,
+            track: track.into(),
             reason: "Gapless queue smoke test".into(),
         },
     ]));

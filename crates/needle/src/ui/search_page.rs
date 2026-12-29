@@ -308,6 +308,8 @@ pub(super) fn tile_shell(
 impl AppView {
     pub(super) fn reset_search_results(&mut self) {
         self.find_generation += 1;
+        self.find_wanted
+            .store(self.find_generation, std::sync::atomic::Ordering::Relaxed);
         self.find_text.clear();
         self.select_when_found = false;
         self.found = None;
@@ -335,6 +337,8 @@ impl AppView {
         self.refresh_source_index();
         self.find_generation += 1;
         let generation = self.find_generation;
+        self.find_wanted
+            .store(generation, std::sync::atomic::Ordering::Relaxed);
         let text = self.search_text(cx);
         let changed = self.find_text != text;
         self.find_text.clone_from(&text);
@@ -366,6 +370,7 @@ impl AppView {
             _ => ON_A_CHIP,
         };
         let (library, sender) = (self.library.clone(), self.sender.clone());
+        let wanted = self.find_wanted.clone();
         cx.spawn(async move |this, cx| {
             if changed {
                 cx.background_executor()
@@ -381,10 +386,18 @@ impl AppView {
                 return;
             }
             std::thread::spawn(move || {
-                let found = library
-                    .find(&text, limit)
-                    .map(Box::new)
-                    .map_err(|e| format!("{e:#}"));
+                let library = library.with_cancel(wanted.clone(), generation);
+                let found = library.find_while(&text, limit, || {
+                    wanted.load(std::sync::atomic::Ordering::Relaxed) == generation
+                });
+                let found = match found {
+                    Ok(None) => return,
+                    Ok(Some(found)) => Ok(Box::new(found)),
+                    Err(_) if wanted.load(std::sync::atomic::Ordering::Relaxed) != generation => {
+                        return;
+                    }
+                    Err(e) => Err(format!("{e:#}")),
+                };
                 let _ = sender.send(Event::Found(generation, tab, found));
             });
         })
@@ -456,8 +469,16 @@ impl AppView {
             return;
         }
         self.tracks = match (&self.found, self.search_tab) {
-            (Some(found), SearchTab::All) => found.songs.iter().take(SONGS).cloned().collect(),
-            (Some(found), SearchTab::Songs) => found.songs.clone(),
+            (Some(found), SearchTab::All) => found
+                .songs
+                .iter()
+                .take(SONGS)
+                .cloned()
+                .map(Into::into)
+                .collect(),
+            (Some(found), SearchTab::Songs) => {
+                found.songs.iter().cloned().map(Into::into).collect()
+            }
             _ => vec![],
         };
         self.tracks_changed();
@@ -2011,7 +2032,7 @@ impl AppView {
             let items = tracks
                 .into_iter()
                 .map(|track| QueueItem {
-                    track,
+                    track: track.into(),
                     reason: format!("Shuffled · {FROM_SEARCH}"),
                 })
                 .collect();

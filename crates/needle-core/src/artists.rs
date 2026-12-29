@@ -1072,19 +1072,18 @@ impl Library {
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         );
-        // Three targeted branches: `artist` and `album_artist` scan their compact indexes, and
-        // `json_extract(data,'$.artists')` uses the partial index `tracks_has_artists` so rows
-        // without a multi-artist JSON array never parse `data`.
+        // Three small indexes find the songs first, so only the songs found are read from the table.
         let mut stmt = db.prepare_cached(
             "SELECT id, artist, album_artist, album, json_extract(data,'$.artists') FROM tracks
-             WHERE artist LIKE ?1 ESCAPE '\\'
-             UNION
-             SELECT id, artist, album_artist, album, json_extract(data,'$.artists') FROM tracks
-             WHERE album_artist LIKE ?1 ESCAPE '\\'
-             UNION
-             SELECT id, artist, album_artist, album, json_extract(data,'$.artists') FROM tracks
-             WHERE json_extract(data,'$.artists') IS NOT NULL
-               AND json_extract(data,'$.artists') LIKE ?1 ESCAPE '\\'",
+             WHERE rowid IN (
+                SELECT rowid FROM tracks INDEXED BY tracks_artist WHERE artist LIKE ?1 ESCAPE '\\'
+                UNION ALL
+                SELECT rowid FROM tracks INDEXED BY tracks_album WHERE album_artist LIKE ?1 ESCAPE '\\'
+                UNION ALL
+                SELECT rowid FROM tracks INDEXED BY tracks_has_artists
+                WHERE json_extract(data,'$.artists') IS NOT NULL
+                  AND json_extract(data,'$.artists') LIKE ?1 ESCAPE '\\')
+             ORDER BY id",
         )?;
         let rows: Vec<(Credited, Option<String>)> = stmt
             .query_map([pattern], |r| {
@@ -1102,43 +1101,97 @@ impl Library {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let rules = Self::credit_rules_on(&db);
-        let splits = SPLITS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let matcher = CreditMatcher::new(&db);
+        Ok(rows
+            .into_iter()
+            .filter(|(c, exact)| {
+                matcher.credits(
+                    &wanted,
+                    &credits(&c.artist),
+                    &credits(&c.album_artist),
+                    exact.as_deref(),
+                )
+            })
+            .map(|(c, _)| c)
+            .collect())
+    }
+
+    /// Visit each song's primary artists in the same ID order as `credited`. A guest
+    /// or one half of a split name cannot claim the main artist's folder.
+    pub(crate) fn visit_artist_paths(&self, mut visit: impl FnMut(&str, &str)) -> Result<()> {
+        let db = self.connection()?;
+        let matcher = CreditMatcher::new(&db);
+        let mut stmt = db.prepare(
+            "SELECT artist, album_artist, json_extract(data,'$.artists'), path FROM tracks ORDER BY id"
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let artist = credits(row.get_ref(0)?.as_str()?);
+            let album = credits(row.get_ref(1)?.as_str()?);
+            let exact = row.get_ref(2)?.as_str_or_null()?;
+            let path = row.get_ref(3)?.as_str()?;
+            for name in artist.first().into_iter().chain(
+                album
+                    .first()
+                    .filter(|a| artist.first().is_none_or(|b| !a.eq_ignore_ascii_case(b))),
+            ) {
+                if matcher.credits(&name.to_lowercase(), &artist, &album, exact) {
+                    visit(name, path);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct CreditMatcher {
+    rules: CreditRules,
+    splits: HashMap<String, Vec<String>>,
+}
+
+impl CreditMatcher {
+    fn new(db: &rusqlite::Connection) -> Self {
+        Self {
+            rules: Library::credit_rules_on(db),
+            splits: SPLITS.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        }
+    }
+
+    fn credits(
+        &self,
+        wanted: &str,
+        artist: &[String],
+        album: &[String],
+        exact: Option<&str>,
+    ) -> bool {
         // A joined credit's names: the listener's choice or MusicBrainz's answer; else as the
         // artist list split it; else the whole name and every part (a page asked for by name).
         let split = |credit: &str| -> Vec<String> {
             let key = credit.trim().to_lowercase();
-            if rules.choices.contains_key(&key) || rules.answers.contains_key(&key) {
-                return rules.split(credit);
+            if self.rules.choices.contains_key(&key) || self.rules.answers.contains_key(&key) {
+                return self.rules.split(credit);
             }
-            if let Some(parts) = splits.get(&key) {
+            if let Some(parts) = self.splits.get(&key) {
                 return parts.clone();
             }
             let mut names = vec![credit.trim().to_string()];
             names.extend(parts_of(credit));
             names
         };
-        let named = |credit: &str| {
-            credits(credit)
+        let named = |names: &[String]| {
+            names
                 .iter()
                 .any(|c| split(c).iter().any(|p| p.to_lowercase() == wanted))
         };
-        Ok(rows
-            .into_iter()
-            .filter(|(c, exact)| {
-                let listed = exact
-                    .as_deref()
-                    .and_then(|e| serde_json::from_str::<serde_json::Value>(e).ok())
-                    .map(|e| crate::model::artist_credits(&e))
-                    .unwrap_or_default();
-                if listed.is_empty() {
-                    named(&c.artist) || named(&c.album_artist)
-                } else {
-                    listed.iter().any(|a| a.name.to_lowercase() == wanted) || named(&c.album_artist)
-                }
-            })
-            .map(|(c, _)| c)
-            .collect())
+        let listed = exact
+            .and_then(|e| serde_json::from_str::<serde_json::Value>(e).ok())
+            .map(|e| crate::model::artist_credits(&e))
+            .unwrap_or_default();
+        if listed.is_empty() {
+            named(artist) || named(album)
+        } else {
+            listed.iter().any(|a| a.name.to_lowercase() == wanted) || named(album)
+        }
     }
 }
 

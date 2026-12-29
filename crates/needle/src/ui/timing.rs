@@ -63,7 +63,7 @@ impl AppView {
             self.notify("Play a song first, then time its lyrics.");
             return;
         };
-        let track = item.track;
+        let track = item.track.into_track();
         self.big = false;
         let lyrics = match &self.lyrics {
             Some((id, lyrics)) if *id == track.id => lyrics.clone(),

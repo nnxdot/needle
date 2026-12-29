@@ -9,6 +9,12 @@ use needle_core::{
 };
 use std::time::{Duration, Instant};
 
+/// A song's id, in no order as in the app: ordered ones make some queries look far quicker.
+fn track_id(index: usize) -> String {
+    let mixed = (index as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    format!("trk-{mixed:016x}")
+}
+
 fn build_synthetic_library(dir: &std::path::Path, track_count: usize) -> Library {
     let lib = Library::open(dir).unwrap();
     let genres = [
@@ -60,7 +66,7 @@ fn build_synthetic_library(dir: &std::path::Path, track_count: usize) -> Library
         };
         let album_artist = format!("Artist {:03}", album_idx % 350);
         let album = format!("Album {:04}", album_idx);
-        let id = format!("trk-{i:06}");
+        let id = track_id(i);
         let play_count = if i % 3 == 0 {
             ((i * 17) % 45) as i64 + 1
         } else {
@@ -131,7 +137,7 @@ fn build_synthetic_library(dir: &std::path::Path, track_count: usize) -> Library
         let trk_i = (i * 13) % track_count;
         let listen = Listen {
             id: format!("lsn-{i:06}"),
-            track_id: format!("trk-{trk_i:06}"),
+            track_id: track_id(trk_i),
             title: format!("Track Title {trk_i:06}"),
             artist: format!("Artist {:03}", trk_i % 350),
             album: format!("Album {:04}", trk_i % 900),
@@ -187,7 +193,7 @@ fn build_synthetic_library(dir: &std::path::Path, track_count: usize) -> Library
     }
 
     for i in (0..120).map(|k| k * 25) {
-        if let Some(track) = lib.track(&format!("trk-{i:06}")).unwrap() {
+        if let Some(track) = lib.track(&track_id(i)).unwrap() {
             let lyrics = Lyrics {
                 lines: vec![
                     LyricLine {
@@ -224,6 +230,218 @@ fn bench<T>(name: &str, iters: usize, mut f: impl FnMut() -> T) -> Duration {
         avg.as_secs_f64() * 1000.0
     );
     avg
+}
+
+fn median<T>(name: &str, rounds: usize, mut call: impl FnMut() -> T) {
+    drop(std::hint::black_box(call()));
+    let mut times = Vec::new();
+    for _ in 0..rounds {
+        let start = Instant::now();
+        let result = std::hint::black_box(call());
+        times.push(start.elapsed().as_secs_f64() * 1000.);
+        drop(result);
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "{name}: {:.4} ms (range {:.4}..{:.4}, n={rounds})",
+        times[rounds / 2],
+        times[0],
+        times[rounds - 1]
+    );
+}
+
+/// The follow-up fixtures use medians with one warm-up, excluding result teardown.
+#[test]
+#[ignore = "builds mixed and 50k synthetic libraries"]
+fn review_mixed_library_and_playlists() {
+    use needle_core::{
+        model::{PlaylistRights, ServerPlaylist},
+        sources,
+    };
+
+    // Simulate migration by rebuilding this temporary library's actual index.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = build_synthetic_library(dir.path(), 10000);
+        let mut db = lib.connection().unwrap();
+        let tx = db.transaction().unwrap();
+        for i in 0..10000 {
+            let t = sources::to_track(
+                "fixture",
+                &sources::Song {
+                    id: i.to_string(),
+                    artist: format!("Artist {}", i % 350),
+                    album: format!("Album {}", i % 900),
+                    album_artist: format!("Artist {}", (i % 900) % 350),
+                    title: format!("Remote {i}"),
+                    size: 5_000_000 + i,
+                    ..Default::default()
+                },
+                1,
+            );
+            assert!(t.content_hash.is_empty());
+            Library::upsert_on(&tx, &t).unwrap();
+        }
+        for i in 0..1000 {
+            let t = Track {
+                id: format!("old-{i}"),
+                path: format!("/legacy/{i}.flac"),
+                content_hash: format!("{i:064x}"),
+                file_size: 6_000_000 + i,
+                ..Default::default()
+            };
+            Library::upsert_on(&tx, &t).unwrap();
+        }
+        tx.commit().unwrap();
+        let sql = "SELECT data,rating,play_count,last_played,missing FROM tracks
+        WHERE (content_hash < 'q1:' OR content_hash >= 'q1;') AND json_extract(data,'$.cue') IS NULL
+        AND json_extract(data,'$.file_size')=?";
+        let candidate = sql.replace("WHERE (", "WHERE content_hash<>'' AND (");
+        let query = |sql: &str, size: i64| {
+            db.prepare_cached(sql)
+                .unwrap()
+                .query_map([size], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let index: String = db
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='tracks_legacy_size'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        db.execute_batch("DROP INDEX tracks_legacy_size").unwrap();
+        let hit = query(sql, 6000912);
+        assert_eq!(hit.len(), 1);
+        assert!(query(sql, 9999999).is_empty());
+        median("mixed legacy miss previous predicate", 15, || {
+            query(sql, 9999999)
+        });
+        let now = Instant::now();
+        db.execute_batch(&index).unwrap();
+        println!(
+            "mixed partial index build {:.3} ms",
+            now.elapsed().as_secs_f64() * 1000.
+        );
+        let plan: String = db
+            .query_row(&format!("EXPLAIN QUERY PLAN {candidate}"), [9999999], |r| {
+                r.get(3)
+            })
+            .unwrap();
+        assert!(plan.contains("tracks_legacy_size"), "{plan}");
+        assert_eq!(query(&candidate, 6000912), hit);
+        assert!(query(&candidate, 9999999).is_empty());
+        median("mixed legacy miss partial index", 15, || {
+            query(&candidate, 9999999)
+        });
+        median("mixed legacy hit partial index", 15, || {
+            query(&candidate, 6000912)
+        });
+        let source_rule = "path starts with \"source://\"";
+        let pages = || {
+            let mut all = Vec::new();
+            loop {
+                let page = lib.available_page(source_rule, all.len(), 1000).unwrap();
+                let short = page.len() < 1000;
+                all.extend(page);
+                if short {
+                    break;
+                }
+            }
+            all
+        };
+        let mut expected = pages()
+            .into_iter()
+            .map(|t| {
+                let (plugin, item_id) = t.source().unwrap();
+                let plugin = plugin.to_owned();
+                [t.id, plugin, item_id, t.artist, t.album_artist, t.album]
+            })
+            .collect::<Vec<_>>();
+        let mut projected = lib
+            .source_rows()
+            .unwrap()
+            .into_iter()
+            .map(|t| {
+                [
+                    t.id,
+                    t.source.id,
+                    t.item_id,
+                    t.artist,
+                    t.album_artist,
+                    t.album,
+                ]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(expected.len(), 10_000);
+        expected.sort_unstable();
+        projected.sort_unstable();
+        assert_eq!(expected, projected);
+        median("10k source pages of 1000", 5, pages);
+        median("10k source_rows", 5, || lib.source_rows().unwrap());
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let lib = build_synthetic_library(dir.path(), 50_000);
+    for q in ["shuffle", "shuffle by artist"] {
+        let mut list = Playlist {
+            query: Some(q.into()),
+            cover: Some("chosen.jpg".into()),
+            ..Default::default()
+        };
+        let current = || lib.playlist_summary(&list).unwrap();
+        assert_eq!(current(), (lib.available_count(q).unwrap(), None, vec![]));
+        median(&format!("50k smart summary {q}, custom cover"), 3, current);
+        list.cover = None;
+        let mosaic = || lib.playlist_summary(&list).unwrap();
+        let (count, first, covers) = mosaic();
+        assert_eq!(count, 50_000);
+        assert_eq!(first.as_ref(), covers.first());
+        assert_eq!(covers.len(), 4);
+        median(&format!("50k smart summary {q}, mosaic"), 3, mosaic);
+    }
+    let ids = (0..10000).map(track_id).collect::<Vec<_>>();
+    let mut rating = 5;
+    median("10k known_ids and rate_many", 5, || {
+        rating = 5 - rating;
+        let known = lib.known_ids(&ids).unwrap();
+        assert_eq!(known.len(), ids.len());
+        lib.rate_many(&ids, rating).unwrap();
+    });
+    median("10k rate_many unchanged", 5, || {
+        lib.rate_many(&ids, rating).unwrap()
+    });
+    for with_rights in [false, true] {
+        let list = Playlist {
+            id: format!("srv-test-{with_rights}"),
+            name: "Test".into(),
+            track_ids: ids.clone(),
+            server: Some(ServerPlaylist {
+                id: "p".into(),
+                plugin: "fixture".into(),
+                name: "Test".into(),
+                songs: ids.clone(),
+                rights: with_rights.then_some(PlaylistRights::default()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(!list.edited_here());
+        lib.connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO playlists VALUES (?,?,?)",
+                rusqlite::params![list.id, list.name, serde_json::to_string(&list).unwrap()],
+            )
+            .unwrap();
+        median(
+            &format!("10k unchanged playlist save rights={with_rights}"),
+            5,
+            || lib.save_playlist(&list).unwrap(),
+        );
+    }
 }
 
 #[test]
@@ -307,7 +525,7 @@ fn run_library_benchmark(size: usize) {
     bench("top_tracks(\"Artist 010\", 10)", 5, || {
         lib.top_tracks("Artist 010", 10).unwrap()
     });
-    let ids500: Vec<String> = (0..500).map(|i| format!("trk-{:06}", i * 19)).collect();
+    let ids500: Vec<String> = (0..500).map(|i| track_id(i * 19)).collect();
     bench("tracks_by_ids(500)", 5, || {
         lib.tracks_by_ids(&ids500).unwrap()
     });
@@ -319,7 +537,139 @@ fn run_library_benchmark(size: usize) {
     });
     bench("track(id) x 200", 3, || {
         for i in 0..200 {
-            let _ = lib.track(&format!("trk-{i:06}")).unwrap();
+            let _ = lib.track(&track_id(i)).unwrap();
         }
     });
+}
+
+/// Match the desktop first page, continuation, shared queue and Save paths.
+#[test]
+#[ignore = "builds a 50k synthetic library"]
+fn review_desktop_and_search() {
+    use needle_core::{audio::QueueItem, model::SharedTrack};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let lib = build_synthetic_library(dir.path(), 50_000);
+    let tracks = lib.search("").unwrap();
+    assert_eq!(tracks.len(), 50_000);
+    println!("Track size was {} bytes", std::mem::size_of::<Track>());
+    let reason = String::from("Songs");
+    let original = || {
+        tracks
+            .clone()
+            .into_iter()
+            .map(|t| QueueItem {
+                track: t.into(),
+                reason: reason.clone(),
+            })
+            .collect::<Vec<_>>()
+    };
+    median("50k queue from loaded Vec<Track>", 7, original);
+    let shared: Vec<SharedTrack> = tracks.iter().cloned().map(Into::into).collect();
+    let reuse = || {
+        shared
+            .iter()
+            .map(|t| QueueItem {
+                track: t.clone(),
+                reason: reason.clone(),
+            })
+            .collect::<Vec<_>>()
+    };
+    median("50k queue from pre-shared rows", 7, reuse);
+    assert!(
+        original()
+            .iter()
+            .zip(reuse())
+            .all(|(a, b)| a.track == b.track && a.reason == b.reason)
+    );
+    median("50k save IDs via Track clone", 5, || {
+        tracks.clone().into_iter().map(|t| t.id).collect::<Vec<_>>()
+    });
+    median("50k save IDs directly", 5, || {
+        shared.iter().map(|t| t.id.clone()).collect::<Vec<_>>()
+    });
+
+    let ids = [track_id(0), track_id(1), track_id(0)];
+    assert_eq!(
+        lib.tracks_by_ids(&ids)
+            .unwrap()
+            .iter()
+            .map(|t| t.id.clone())
+            .collect::<Vec<_>>(),
+        ids
+    );
+    drop(shared);
+    drop(tracks);
+    for rule in ["", "order by duration"] {
+        let load = |stream| {
+            let page = lib.search_page(rule, 0, 1000).unwrap();
+            let first_ids = page.tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+            let mut rows: Vec<SharedTrack> = page.tracks.into_iter().map(Into::into).collect();
+            let mut append = |batch: Vec<Track>| {
+                rows.extend(batch.into_iter().map(SharedTrack::from));
+                true
+            };
+            if stream {
+                assert!(
+                    lib.stream_default_after(&first_ids, 5000, || true, append)
+                        .unwrap()
+                );
+            } else {
+                let order = lib.search_ids(rule).unwrap();
+                for block in order[1000..].chunks(5000) {
+                    append(lib.tracks_by_ids(block).unwrap());
+                }
+            }
+            assert_eq!(rows.len(), page.total);
+            rows
+        };
+        let actual = load(rule.is_empty());
+        assert!(
+            actual
+                .iter()
+                .zip(lib.search(rule).unwrap())
+                .all(|(a, b)| **a == b)
+        );
+        median(&format!("50k first 1000 {rule:?}"), 5, || {
+            lib.search_page(rule, 0, 1000).unwrap()
+        });
+        median(&format!("50k desktop IDs and blocks {rule:?}"), 3, || {
+            load(false)
+        });
+        if rule.is_empty() {
+            median("50k desktop streaming continuation", 3, || load(true));
+        }
+    }
+    for q in ["a", "artist"] {
+        median(&format!("find {q:?} / 10"), 5, || lib.find(q, 10).unwrap());
+    }
+    // Supersede an expensive search during sorting. With only the row callback,
+    // a canceled search has to wait for SQLite to finish the sort.
+    for scoped in [false, true] {
+        median(
+            &format!("superseded search, SQLite cancellation={scoped}"),
+            5,
+            || {
+                let epoch = Arc::new(AtomicU64::new(0));
+                let request = if scoped {
+                    lib.with_cancel(epoch.clone(), 0)
+                } else {
+                    lib.clone()
+                };
+                std::thread::scope(|s| {
+                    let job = s.spawn(|| {
+                        request.find_while("order by duration", 10, || {
+                            epoch.load(Ordering::Relaxed) == 0
+                        })
+                    });
+                    std::thread::sleep(Duration::from_millis(5));
+                    epoch.store(1, Ordering::Relaxed);
+                    assert!(job.join().unwrap().unwrap().is_none());
+                });
+            },
+        );
+    }
 }

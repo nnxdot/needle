@@ -56,43 +56,57 @@ impl Query {
 /// or genre). Always takes the next track from the group with the most tracks left, which
 /// keeps the original order within each group.
 pub fn spread(tracks: Vec<Track>, field: &str) -> Vec<Track> {
-    use std::collections::{HashMap, VecDeque};
-    let key = |t: &Track| match field {
-        "album" => format!(
-            "{}\0{}",
-            t.album_artist.to_lowercase(),
-            t.album.to_lowercase()
-        ),
-        "genre" => t.genre.to_lowercase(),
-        _ => t.display_artist().to_lowercase(),
-    };
-    let mut order = vec![];
-    let mut groups: HashMap<String, VecDeque<Track>> = HashMap::new();
-    for track in tracks {
-        let k = key(&track);
-        if !groups.contains_key(&k) {
-            order.push(k.clone());
-        }
-        groups.entry(k).or_default().push_back(track);
-    }
-    let mut result = Vec::with_capacity(groups.values().map(|g| g.len()).sum());
-    let mut last: Option<String> = None;
-    while !groups.is_empty() {
-        let pick = order
-            .iter()
-            .filter(|k| groups.contains_key(*k) && Some(*k) != last.as_ref())
-            .max_by_key(|k| groups[*k].len())
-            .or_else(|| order.iter().find(|k| groups.contains_key(*k)))
-            .cloned()
-            .expect("a non-empty group");
-        let group = groups.get_mut(&pick).expect("picked group");
-        result.push(group.pop_front().expect("non-empty"));
-        if group.is_empty() {
-            groups.remove(&pick);
-        }
-        last = Some(pick);
-    }
+    let mut result = Vec::with_capacity(tracks.len());
+    result.extend(spread_by_key(tracks.into_iter().map(|track| {
+        let value = match field {
+            "album" => &track.album_artist,
+            "genre" => &track.genre,
+            _ => &track.artist,
+        };
+        (spread_key(field, value, &track.album), track)
+    })));
     result
+}
+
+/// Shared with playlist summaries, which only read the grouping columns and artwork.
+pub(crate) fn spread_key(field: &str, value: &str, album: &str) -> String {
+    match field {
+        "album" => format!("{}\0{}", value.to_lowercase(), album.to_lowercase()),
+        "genre" => value.to_lowercase(),
+        _ if value.is_empty() => Track::default().display_artist().to_lowercase(),
+        _ => value.to_lowercase(),
+    }
+}
+
+pub(crate) fn spread_by_key<T>(
+    tracks: impl Iterator<Item = (String, T)>,
+) -> impl Iterator<Item = T> {
+    use std::collections::{BinaryHeap, HashMap, VecDeque};
+    let mut places: HashMap<String, usize> = HashMap::new();
+    let mut groups: Vec<VecDeque<T>> = vec![];
+    for (key, track) in tracks {
+        let place = *places.entry(key).or_insert_with(|| {
+            groups.push(VecDeque::new());
+            groups.len() - 1
+        });
+        groups[place].push_back(track);
+    }
+    // The largest group is on top, and of two as large the one seen last.
+    let mut largest: BinaryHeap<(usize, usize)> = groups
+        .iter()
+        .enumerate()
+        .map(|(place, group)| (group.len(), place))
+        .collect();
+    // The group just used rests for one turn, so it follows itself only when no other is left.
+    let mut resting: Option<(usize, usize)> = None;
+    std::iter::from_fn(move || {
+        let (_, place) = largest.pop().or_else(|| resting.take())?;
+        let next = groups[place].pop_front();
+        largest.extend(resting.take());
+        let left = groups[place].len();
+        resting = (left > 0).then_some((left, place));
+        next
+    })
 }
 
 const FIELDS: &[(&str, &str, bool)] = &[

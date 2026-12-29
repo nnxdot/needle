@@ -26,7 +26,8 @@ const HANDED: u8 = 4;
 
 /// Song A's decoder, shared by its head and the next song's blend.
 pub struct Ending {
-    source: Mutex<Boxed>,
+    /// The decoder while neither plays it (see [`Held`]).
+    source: Mutex<Option<Boxed>>,
     state: AtomicU8,
     channels: u16,
     rate: u32,
@@ -65,9 +66,44 @@ impl Ending {
     }
 }
 
+/// Song A's decoder, held by the part that plays it so that no sample needs a lock.
+struct Held {
+    shared: Arc<Ending>,
+    source: Option<Boxed>,
+}
+
+impl Held {
+    fn new(shared: Arc<Ending>) -> Self {
+        Self {
+            shared,
+            source: None,
+        }
+    }
+    /// The decoder; `None` while the other part has it.
+    fn source(&mut self) -> Option<&mut Boxed> {
+        if self.source.is_none() {
+            self.source = self.shared.source.lock().ok()?.take();
+        }
+        self.source.as_mut()
+    }
+    fn put_back(&mut self) {
+        if let Some(source) = self.source.take()
+            && let Ok(mut place) = self.shared.source.lock()
+        {
+            *place = Some(source);
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.put_back();
+    }
+}
+
 /// Song A until its ending, or to its real end when nothing takes the ending over.
 pub struct Head {
-    shared: Arc<Ending>,
+    held: Held,
     frame: u64,
     sample: u16,
 }
@@ -78,7 +114,7 @@ pub fn split(source: Boxed, duration: f64, fade: f64) -> (Head, Arc<Ending>) {
     let fade_frames = (fade * rate as f64) as u64;
     let fade_at = ((duration - fade).max(0.) * rate as f64) as u64;
     let shared = Arc::new(Ending {
-        source: Mutex::new(source),
+        source: Mutex::new(Some(source)),
         state: AtomicU8::new(OPEN),
         channels,
         rate,
@@ -87,7 +123,7 @@ pub fn split(source: Boxed, duration: f64, fade: f64) -> (Head, Arc<Ending>) {
     });
     (
         Head {
-            shared: shared.clone(),
+            held: Held::new(shared.clone()),
             frame: 0,
             sample: 0,
         },
@@ -98,10 +134,10 @@ pub fn split(source: Boxed, duration: f64, fade: f64) -> (Head, Arc<Ending>) {
 impl Iterator for Head {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
-        if self.sample == 0 && self.frame >= self.shared.fade_at {
+        if self.sample == 0 && self.frame >= self.held.shared.fade_at {
             // At the ending: stop if the next song took it (and say so, so it can no longer be
             // given back); otherwise play on to the end.
-            let state = &self.shared.state;
+            let state = &self.held.shared.state;
             loop {
                 match state.compare_exchange(OPEN, PASSED, Ordering::AcqRel, Ordering::Acquire) {
                     Err(CLAIMED) => {
@@ -109,22 +145,31 @@ impl Iterator for Head {
                             .compare_exchange(CLAIMED, HANDED, Ordering::AcqRel, Ordering::Acquire)
                             .is_ok()
                         {
+                            self.held.put_back();
                             return None;
                         }
                         // Given back meanwhile: look again.
                     }
-                    Err(HANDED) => return None,
+                    Err(HANDED) => {
+                        self.held.put_back();
+                        return None;
+                    }
                     _ => break,
                 }
             }
         }
-        let value = self.shared.source.lock().ok()?.next()?;
+        let value = self.held.source().and_then(|source| source.next());
+        if value.is_none() {
+            // Shorter than its length said.
+            self.held.put_back();
+            return None;
+        }
         self.sample += 1;
-        if self.sample >= self.shared.channels {
+        if self.sample >= self.held.shared.channels {
             self.sample = 0;
             self.frame += 1;
         }
-        Some(value)
+        value
     }
 }
 
@@ -133,28 +178,27 @@ impl Source for Head {
         None
     }
     fn channels(&self) -> u16 {
-        self.shared.channels
+        self.held.shared.channels
     }
     fn sample_rate(&self) -> u32 {
-        self.shared.rate
+        self.held.shared.rate
     }
     fn total_duration(&self) -> Option<Duration> {
         None
     }
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
-        let mut source =
-            self.shared
-                .source
-                .lock()
-                .map_err(|_| rodio::source::SeekError::NotSupported {
-                    underlying_source: "crossfade head",
-                })?;
+        let source = self
+            .held
+            .source()
+            .ok_or(rodio::source::SeekError::NotSupported {
+                underlying_source: "crossfade head",
+            })?;
         source.try_seek(pos)?;
-        self.frame = (pos.as_secs_f64() * self.shared.rate as f64) as u64;
+        self.frame = (pos.as_secs_f64() * self.held.shared.rate as f64) as u64;
         self.sample = 0;
         // Seeking back before the ending reopens it, so the next song can take it again.
-        if self.frame < self.shared.fade_at {
-            let _ = self.shared.state.compare_exchange(
+        if self.frame < self.held.shared.fade_at {
+            let _ = self.held.shared.state.compare_exchange(
                 PASSED,
                 OPEN,
                 Ordering::AcqRel,
@@ -167,28 +211,36 @@ impl Source for Head {
 
 /// A's ending as a source of its own, fading out.
 struct Tail {
-    shared: Arc<Ending>,
+    held: Held,
     frame: u64,
     sample: u16,
+    gain: f32,
 }
 
 impl Iterator for Tail {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
-        if self.frame >= self.shared.fade_frames
-            || self.shared.state.load(Ordering::Acquire) == SKIPPED
-        {
+        let shared = &self.held.shared;
+        if self.frame >= shared.fade_frames || shared.state.load(Ordering::Acquire) == SKIPPED {
             return None;
         }
-        let value = self.shared.source.lock().ok()?.next()?;
-        let t = self.frame as f32 / self.shared.fade_frames.max(1) as f32;
+        let channels = shared.channels;
+        if self.sample == 0 {
+            // Equal-power curve: the sum stays about as loud through the blend.
+            let t = self.frame as f32 / shared.fade_frames.max(1) as f32;
+            self.gain = (t * std::f32::consts::FRAC_PI_2).cos();
+        }
+        let value = match self.held.source() {
+            Some(source) => source.next()?,
+            // Its head still plays.
+            None => 0.,
+        };
         self.sample += 1;
-        if self.sample >= self.shared.channels {
+        if self.sample >= channels {
             self.sample = 0;
             self.frame += 1;
         }
-        // Equal-power curve: the sum stays about as loud through the blend.
-        Some(value * (t * std::f32::consts::FRAC_PI_2).cos())
+        Some(value * self.gain)
     }
 }
 
@@ -197,10 +249,10 @@ impl Source for Tail {
         None
     }
     fn channels(&self) -> u16 {
-        self.shared.channels
+        self.held.shared.channels
     }
     fn sample_rate(&self) -> u32 {
-        self.shared.rate
+        self.held.shared.rate
     }
     fn total_duration(&self) -> Option<Duration> {
         None
@@ -210,31 +262,37 @@ impl Source for Tail {
 /// Song B, with A's ending mixed under its first seconds.
 pub struct Blend {
     next: Boxed,
+    /// A's ending until B's first sample: a converter reads two frames as soon as it is made.
+    ending: Option<Tail>,
     tail: Option<UniformSourceIterator<Tail>>,
     channels: u16,
     rate: u32,
     frame: u64,
     sample: u16,
     fade_frames: u64,
+    gain: f32,
 }
 
 /// Start `next` over the ending of the previous song.
 pub fn blend(ending: Arc<Ending>, next: Boxed) -> Blend {
     let (channels, rate) = (next.channels().max(1), next.sample_rate().max(1));
     let fade_frames = (ending.fade_frames as f64 * rate as f64 / ending.rate as f64) as u64;
-    let tail = Tail {
-        shared: ending,
+    let ending = Tail {
+        held: Held::new(ending),
         frame: 0,
         sample: 0,
+        gain: 1.,
     };
     Blend {
         next,
-        tail: Some(UniformSourceIterator::new(tail, channels, rate)),
+        ending: Some(ending),
+        tail: None,
         channels,
         rate,
         frame: 0,
         sample: 0,
         fade_frames,
+        gain: 1.,
     }
 }
 
@@ -242,6 +300,9 @@ impl Iterator for Blend {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
         let own = self.next.next();
+        if let Some(ending) = self.ending.take() {
+            self.tail = Some(UniformSourceIterator::new(ending, self.channels, self.rate));
+        }
         let under = match self.tail.as_mut() {
             Some(tail) => match tail.next() {
                 Some(v) => Some(v),
@@ -257,13 +318,14 @@ impl Iterator for Blend {
             },
             None => None,
         };
-        let fading_in = self.frame < self.fade_frames;
-        let own_gain = if fading_in {
-            let t = self.frame as f32 / self.fade_frames.max(1) as f32;
-            (t * std::f32::consts::FRAC_PI_2).sin()
-        } else {
-            1.
-        };
+        if self.sample == 0 {
+            self.gain = if self.frame < self.fade_frames {
+                let t = self.frame as f32 / self.fade_frames as f32;
+                (t * std::f32::consts::FRAC_PI_2).sin()
+            } else {
+                1.
+            };
+        }
         self.sample += 1;
         if self.sample >= self.channels {
             self.sample = 0;
@@ -271,7 +333,7 @@ impl Iterator for Blend {
         }
         match (own, under) {
             (None, None) => None,
-            (own, under) => Some(own.unwrap_or(0.) * own_gain + under.unwrap_or(0.)),
+            (own, under) => Some(own.unwrap_or(0.) * self.gain + under.unwrap_or(0.)),
         }
     }
 }
@@ -291,6 +353,7 @@ impl Source for Blend {
     }
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
         // Seeking within B drops what is left of A.
+        self.ending = None;
         self.tail = None;
         self.frame = self.fade_frames;
         self.next.try_seek(pos)
@@ -396,6 +459,41 @@ mod tests {
         assert!(ending.claim());
         assert_eq!(head.count(), 800);
         assert!(!ending.give_back());
+    }
+
+    #[test]
+    fn a_next_song_at_another_rate_takes_nothing_from_the_one_playing() {
+        let ramp = |rate: u32| -> Boxed {
+            let frames: Vec<f32> = (0..rate * 10).map(|frame| frame as f32).collect();
+            Box::new(SamplesBuffer::new(1, rate, frames))
+        };
+        let (head, ending) = split(ramp(100), 10., 2.);
+        assert!(ending.claim());
+        // Put on the queue while A plays, and only then does A play on to its ending.
+        let mut blended = blend(ending, ramp(200));
+        let played: Vec<f32> = head.collect();
+        assert!(
+            played
+                .iter()
+                .copied()
+                .eq((0..800).map(|frame| frame as f32))
+        );
+        assert_eq!(blended.next(), Some(800.), "A goes on where it stopped");
+    }
+
+    #[test]
+    fn a_seek_back_after_the_ending_was_handed_on_plays_it_again() {
+        let (mut head, ending) = split(tone(1., 10.), 10., 2.);
+        assert!(ending.claim());
+        assert_eq!(head.by_ref().count(), 800);
+        // The output is a moment behind: the next song has not started.
+        head.try_seek(Duration::from_secs(5)).unwrap();
+        assert_eq!(head.by_ref().count(), 300);
+        let mut blended = blend(ending, tone(0., 5.));
+        assert_eq!(blended.next(), Some(1.));
+        // Now the next song has it.
+        assert!(head.try_seek(Duration::from_secs(5)).is_err());
+        assert_eq!(blended.count(), 499);
     }
 
     #[test]

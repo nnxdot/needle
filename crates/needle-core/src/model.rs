@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,6 +63,9 @@ pub struct Track {
     pub metadata_version: u32,
     /// For a track of a CUE sheet: the stretch of the album file it plays.
     pub cue: Option<CueSpan>,
+    /// The sheet can change independently of the recording's modified_at and content_hash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cue_sheet_hash: Option<String>,
     /// For a song (or a music video) from a catalogue source: the source's own ids for its
     /// artist and album, and its other version. `None` for files and for older rows.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -231,6 +235,36 @@ pub struct CueSpan {
     /// Seconds into it where the track starts, and ends (`None`: at the end of the file).
     pub start: f64,
     pub end: Option<f64>,
+}
+
+/// A song that many lists hold at once: a copy of it is a pointer, made whole only to change it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SharedTrack(Arc<Track>);
+
+impl SharedTrack {
+    pub fn into_track(self) -> Track {
+        Arc::unwrap_or_clone(self.0)
+    }
+}
+
+impl From<Track> for SharedTrack {
+    fn from(track: Track) -> Self {
+        Self(Arc::new(track))
+    }
+}
+
+impl std::ops::Deref for SharedTrack {
+    type Target = Track;
+    fn deref(&self) -> &Track {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedTrack {
+    fn deref_mut(&mut self) -> &mut Track {
+        Arc::make_mut(&mut self.0)
+    }
 }
 
 impl Track {

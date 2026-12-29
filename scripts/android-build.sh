@@ -66,8 +66,7 @@ abi_triple() {
 }
 
 # The JavaScript engine for plugins (rquickjs) makes its bindings with bindgen on Android,
-# which needs libclang (the NDK has one) and clang's own headers (stdbool.h). cargo ndk sets
-# its own bindgen arguments, so the headers go in through C_INCLUDE_PATH, which it leaves alone.
+# which needs libclang (the NDK has one) and clang's own headers (stdbool.h).
 ndk_llvm="$(ls -d "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/* | head -n 1)"
 if command -v cygpath > /dev/null; then ndk_llvm="$(cygpath -m "$ndk_llvm")"; fi
 export LIBCLANG_PATH="${LIBCLANG_PATH:-$ndk_llvm/$([ -f "$ndk_llvm/bin/libclang.dll" ] && echo bin || echo lib)}"
@@ -96,10 +95,16 @@ fi
 IFS=',' read -r -a raw_abi_list <<< "$raw_abis"
 abis=()
 ndk_target_args=()
+api_level=26
+bindgen_env=()
 for abi in "${raw_abi_list[@]}"; do
     abi="$(echo "$abi" | tr -d '[:space:]')"
     [ -z "$abi" ] && continue
-    abi_triple "$abi" > /dev/null
+    triple="$(abi_triple "$abi")"
+    # Bindgen checks the hyphenated target key before cargo-ndk's underscored one.
+    # Quote SDK paths with spaces and include the API level required by NDK r30.
+    clang_target="${triple/armv7-/armv7a-}"
+    bindgen_env+=("BINDGEN_EXTRA_CLANG_ARGS_$triple=--target=$clang_target$api_level --sysroot=\"$ndk_llvm/sysroot\"")
     abis+=("$abi")
     ndk_target_args+=(-t "$abi")
 done
@@ -120,7 +125,7 @@ cleanup() {
 trap cleanup EXIT
 if command -v cygpath > /dev/null; then stage_jni_tool="$(cygpath -m "$stage_jni")"; else stage_jni_tool="$stage_jni"; fi
 
-cargo ndk "${ndk_target_args[@]}" -P 26 -o "$stage_jni_tool" \
+env "${bindgen_env[@]}" cargo ndk "${ndk_target_args[@]}" -P "$api_level" -o "$stage_jni_tool" \
     build --locked "${cargo_profile_args[@]}" -p needle-mobile
 
 # Remove any ABI directories not part of this build so stale .so files from another profile or

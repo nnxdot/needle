@@ -252,10 +252,10 @@ impl AppView {
         if let Some(track) = menu.track.clone() {
             return self.playing_entries(track, menu.sub);
         }
-        let Some(track) = self.tracks.get(menu.index).cloned() else {
+        let Some(track) = self.tracks.get(menu.index).map(|t| (**t).clone()) else {
             return vec![];
         };
-        let selected = self.selected_tracks();
+        let selected = self.selected_shared();
         let count = selected.len();
         let many = count > 1;
         let index = menu.index;
@@ -266,7 +266,7 @@ impl AppView {
                     "New playlist from selection…",
                     None,
                     |this, window, cx| {
-                        let ids = this.selected_tracks().into_iter().map(|t| t.id).collect();
+                        let ids = this.selected_rows().map(|t| t.id.clone()).collect();
                         this.open_playlist_editor(None, ids, None, window, cx);
                     },
                 )];
@@ -300,7 +300,7 @@ impl AppView {
                 .map(|command| {
                     let (plugin, id) = (command.plugin.clone(), command.id.clone());
                     Entry::item("plugin", command.title, None, move |this, _, _| {
-                        let ids = this.selected_tracks().into_iter().map(|t| t.id).collect();
+                        let ids = this.selected_rows().map(|t| t.id.clone()).collect();
                         this.run_plugin_command(plugin.clone(), id.clone(), ids);
                     })
                 })
@@ -329,7 +329,7 @@ impl AppView {
                         },
                         Some("Enter"),
                         move |this, _, cx| {
-                            let selected = this.selected_tracks();
+                            let selected = this.selected_shared();
                             if selected.len() > 1 {
                                 let reason = this.reason(cx);
                                 this.play_tracks(selected, &reason);
@@ -347,7 +347,7 @@ impl AppView {
                         },
                         Some("Shift+Enter"),
                         |this, _, _| {
-                            let selected = this.selected_tracks();
+                            let selected = this.selected_shared();
                             this.play_next(selected);
                         },
                     ),
@@ -360,7 +360,7 @@ impl AppView {
                         },
                         Some("Ctrl+Enter"),
                         |this, _, _| {
-                            let selected = this.selected_tracks();
+                            let selected = this.selected_shared();
                             this.enqueue(selected);
                         },
                     ),
@@ -375,7 +375,7 @@ impl AppView {
                         Some("Ctrl+D"),
                         move |this, _, _| {
                             let ids: Vec<String> =
-                                this.selected_tracks().into_iter().map(|t| t.id).collect();
+                                this.selected_rows().map(|t| t.id.clone()).collect();
                             this.set_rating(&ids, if favorite { 0 } else { 5 });
                         },
                     ),
@@ -420,7 +420,7 @@ impl AppView {
                     let all_kept = selected
                         .iter()
                         .filter(|t| t.is_streamed() && !needle_core::sources::is_stream_only(t))
-                        .all(needle_core::sources::is_kept);
+                        .all(|t| needle_core::sources::is_kept(t));
                     let keep_ids = streamed.clone();
                     entries.extend([
                         Entry::Separator,
@@ -847,7 +847,7 @@ impl AppView {
                     let items: Vec<_> = tracks
                         .into_iter()
                         .map(|track| needle_core::audio::QueueItem {
-                            track,
+                            track: track.into(),
                             reason: reason.clone(),
                         })
                         .collect();

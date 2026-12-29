@@ -84,7 +84,7 @@ fun rememberFavorite(song: Song?): Pair<Boolean?, () -> Unit> {
         favorite = !was
         NeedleApp.instance.scope.launch(Dispatchers.IO) {
             runCatching { NeedleApp.instance.core.toggleFavorite(s.id) }
-                .onSuccess { favorite = it }
+                .onSuccess { favorite = it; NeedleApp.instance.ratingChanged(s) }
                 .onFailure { favorite = was; showMessage(it.message ?: "Could not change Favorites") }
         }
     }

@@ -1259,30 +1259,34 @@ private struct QueueList: View {
 
     var body: some View {
         Group {
-            if store.upNext.isEmpty {
+            if store.queueRows.isEmpty {
                 ContentUnavailableView("Nothing up next", systemImage: "list.bullet").frame(maxHeight: .infinity)
             } else {
                 List {
-                    // Each row keeps its own id (the song, and which time it is in the list), so a
-                    // row taken out or moved is that row, never the one after it.
-                    ForEach(Array(Store.rowIDs(store.upNext).enumerated()), id: \.element.id) { i, row in
-                        let song = row.song
-                        Button { store.jump(i) } label: {
-                            HStack(spacing: 14) {
-                                Artwork(path: song.cover, seed: song.album + song.artist, size: 150)
-                                    .frame(width: 50, height: 50).clipShape(.soft(Corner.cover))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text(song.shown).lineLimit(1)
-                                        if song.signsVideo { VideoSign(tint: .white.opacity(0.7)) }
+                    ForEach(store.queueRows) { row in
+                        Group {
+                            if let song = store.upNext[row.id] {
+                                Button { store.jump(row.index) } label: {
+                                    HStack(spacing: 14) {
+                                        Artwork(path: song.cover, seed: song.album + song.artist, size: 150)
+                                            .frame(width: 50, height: 50).clipShape(.soft(Corner.cover))
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(song.shown).lineLimit(1)
+                                                if song.signsVideo { VideoSign(tint: .white.opacity(0.7)) }
+                                            }
+                                            Text(song.artist).font(.needle(.subheadline)).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                        Spacer()
                                     }
-                                    Text(song.artist).font(.needle(.subheadline)).foregroundStyle(.secondary).lineLimit(1)
+                                    .contentShape(.rect)
                                 }
-                                Spacer()
+                                .buttonStyle(.plain)
+                            } else {
+                                ProgressView().frame(height: 50)
                             }
-                            .contentShape(.rect)
                         }
-                        .buttonStyle(.plain)
+                        .task(id: store.queueRequest) { store.readQueuePage(row) }
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
@@ -1294,6 +1298,8 @@ private struct QueueList: View {
                 .scrollContentBackground(.hidden)
             }
         }
+        .onAppear { store.showQueue(true) }
+        .onDisappear { store.showQueue(false) }
     }
 }
 

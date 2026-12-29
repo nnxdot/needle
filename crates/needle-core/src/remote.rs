@@ -554,7 +554,7 @@ pub fn act(action: &str, body: &[u8], player: &Player, library: &Library) -> Res
             .into_iter()
             .filter(|t| !t.missing)
             .map(|track| QueueItem {
-                track,
+                track: track.into(),
                 reason: "Chosen on a phone".into(),
             })
             .collect())

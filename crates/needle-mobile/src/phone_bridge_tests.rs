@@ -102,6 +102,131 @@ fn needle(dir: &tempfile::TempDir) -> Arc<Needle> {
     Needle::new(dir.path().to_string_lossy().into()).unwrap()
 }
 
+#[test]
+fn compact_mobile_lists_keep_membership_and_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let needle = needle(&dir);
+    for (id, title, artist) in [
+        ("a", "Élan", "Two"),
+        ("b", "élan", "One"),
+        ("c", "Alpha", "Two"),
+        ("d", "Gone", "One"),
+        ("e", "First", ""),
+    ] {
+        needle
+            .library
+            .upsert(&needle_core::model::Track {
+                id: id.into(),
+                path: format!("{id}.flac"),
+                title: title.into(),
+                artist: artist.into(),
+                album: "Album".into(),
+                album_artist: "Group".into(),
+                missing: id == "d",
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    let mut songs = needle.songs().unwrap();
+    for by_artist in [false, true] {
+        if by_artist {
+            songs.sort_by_cached_key(|s| s.artist.to_lowercase());
+        }
+        let index = needle.song_index(by_artist).unwrap();
+        let ids = index.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(ids, songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
+        let page = needle.songs_by_ids(ids[1..3].to_vec()).unwrap();
+        assert_eq!(
+            page.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+            ids[1..3]
+        );
+    }
+    let key = needle.albums().unwrap().remove(0).key;
+    assert_eq!(
+        needle.album_song_ids(key.clone()).unwrap(),
+        needle
+            .album_songs(key)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>()
+    );
+    let video = core::video_track(&CatalogueVideo {
+        source: tag("bridge-index"),
+        id: "clip".into(),
+        title: "Video".into(),
+        ..Default::default()
+    });
+    needle.library.keep_playlist_video(&video).unwrap();
+    let playlist = needle
+        .create_playlist(
+            "Mix".into(),
+            String::new(),
+            vec![
+                "a".into(),
+                video.id.clone(),
+                "d".into(),
+                "c".into(),
+                "a".into(),
+            ],
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        needle.playlist_song_ids(playlist.clone()).unwrap(),
+        needle
+            .playlist_songs(playlist)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>()
+    );
+    needle
+        .rate_batch(vec!["a".into(), "b".into(), "a".into()], 9)
+        .unwrap();
+    assert_eq!(needle.rating("a".into()), 5);
+    assert_eq!(needle.rating("b".into()), 5);
+    needle.rate_batch(vec!["a".into()], 0).unwrap();
+    assert_eq!(needle.rating("a".into()), 0);
+    assert_eq!(needle.rating("b".into()), 5);
+    let now = chrono::Utc::now().timestamp();
+    for id in ["a", "d", "c"] {
+        needle
+            .library
+            .record_listen(&needle_core::model::Listen {
+                id: format!("listen-{id}"),
+                track_id: id.into(),
+                title: format!("Track {id}"),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                album_artist: "Group".into(),
+                started_at: now - 60,
+                listened_seconds: 45.0,
+                duration: 60.0,
+                qualified: true,
+                cover: String::new(),
+            })
+            .unwrap();
+    }
+    let seeds = needle.station_seeds().unwrap();
+    assert_eq!(seeds.len(), 2);
+    assert_eq!(
+        seeds
+            .into_iter()
+            .map(|s| (s.id, s.title))
+            .collect::<Vec<_>>(),
+        needle
+            .stats(Some(30))
+            .unwrap()
+            .top_songs
+            .into_iter()
+            .filter_map(|s| Some((s.song_id?, s.title)))
+            .collect::<Vec<_>>()
+    );
+    needle.shutdown();
+}
+
 /// Play next and Add to queue: each source song as its track, with the Windows app's reasons
 /// for the same rows; nothing for an empty list.
 #[test]
@@ -300,6 +425,11 @@ fn songs_carry_their_source_ids() {
         ("ar1", "al1")
     );
     assert_eq!(song.source_item_id, "i2");
+    let projected = needle.source_rows().unwrap().remove(0);
+    assert_eq!(projected.id, song.id);
+    assert_eq!(projected.source_item_id, song.source_item_id);
+    assert_eq!(projected.artist, song.artist);
+    assert_eq!(projected.source.id, fake.id);
     // A music video: its own id (as `catalogue_radio` takes it), its artist, no album.
     let video = core::video_track(&CatalogueVideo {
         source: tag("bridge-ids-test"),
@@ -319,7 +449,7 @@ fn songs_carry_their_source_ids() {
     {
         // The Mac's song up next: the same ids, the video sign, the song's title to show.
         let entry = crate::mac::queue_entry(&QueueItem {
-            track: video.clone(),
+            track: video.clone().into(),
             reason: String::new(),
         });
         assert!(entry.is_video);
@@ -332,7 +462,7 @@ fn songs_carry_their_source_ids() {
             entry.shown_title
         );
         let entry = crate::mac::queue_entry(&QueueItem {
-            track: track.clone(),
+            track: track.clone().into(),
             reason: String::new(),
         });
         assert!(!entry.is_video);
@@ -472,7 +602,7 @@ fn songs_carry_their_cover_link() {
     #[cfg(feature = "desktop")]
     {
         let entry = crate::mac::queue_entry(&QueueItem {
-            track: video.clone(),
+            track: video.clone().into(),
             reason: String::new(),
         });
         assert_eq!(entry.cover_url, "https://covers.example/c1.jpg");
@@ -561,7 +691,7 @@ fn a_switchs_video_picture_can_be_renewed() {
     let state = |current: &needle_core::model::Track, other: Option<&needle_core::model::Track>| {
         PlaybackState {
             current: Some(QueueItem {
-                track: current.clone(),
+                track: current.clone().into(),
                 reason: String::new(),
             }),
             switch_other: other.cloned(),
@@ -681,7 +811,7 @@ fn the_other_versions_picture_is_there_after_get_ready() {
     // Before any press, a fresh link is for the playing song's video.
     let state = PlaybackState {
         current: Some(QueueItem {
-            track: track.clone(),
+            track: track.clone().into(),
             reason: String::new(),
         }),
         ..Default::default()
@@ -1087,7 +1217,7 @@ fn a_streamed_songs_tags_come_from_the_queue() {
     let song = core::song_track(&fake.song("t1"));
     let later = core::song_track(&fake.song("t2"));
     let item = |t: &needle_core::model::Track| QueueItem {
-        track: t.clone(),
+        track: t.clone().into(),
         reason: String::new(),
     };
     let state = PlaybackState {
@@ -1097,14 +1227,22 @@ fn a_streamed_songs_tags_come_from_the_queue() {
     };
     let found = |id: &str| crate::media::queued_track(&state, id).map(|t| t.title);
     assert_eq!(found(&song.id).as_deref(), Some("Song t1"));
-    assert_eq!(found(&later.id).as_deref(), Some("Song t2"), "a queued one too");
+    assert_eq!(
+        found(&later.id).as_deref(),
+        Some("Song t2"),
+        "a queued one too"
+    );
     assert_eq!(found("nowhere"), None);
     // With nothing playing, an id outside the library is still "no longer in the library".
     let dir = tempfile::tempdir().unwrap();
     let needle = needle(&dir);
-    let gone = needle.song_tags(song.id.clone()).err().map(|e| e.to_string());
+    let gone = needle
+        .song_tags(song.id.clone())
+        .err()
+        .map(|e| e.to_string());
     assert!(
-        gone.as_deref().is_some_and(|e| e.contains("no longer in the library")),
+        gone.as_deref()
+            .is_some_and(|e| e.contains("no longer in the library")),
         "{gone:?}"
     );
     needle.shutdown();

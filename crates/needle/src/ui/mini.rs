@@ -1091,7 +1091,7 @@ impl MiniView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = pal(cx);
-        let track = now.current.as_ref().map(|item| &item.track);
+        let track = now.current.as_ref().map(|item| &*item.track);
         let jacket = self.art && !self.expanded;
         let glass = !jacket && super::glass::window_glass(now.material);
         let root = div()

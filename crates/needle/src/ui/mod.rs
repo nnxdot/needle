@@ -62,6 +62,7 @@ mod plugin_ui;
 mod queue_drag;
 mod radio;
 mod radio_page;
+mod ratings;
 mod record_deck;
 mod remote_ui;
 mod resting;
@@ -111,7 +112,7 @@ use needle_core::{
     audio::{self, Command, PlaybackState, Player, QueueItem},
     database::Library,
     integrations::{self, RecordingMatch},
-    model::{Listen, Playlist, Settings, Track},
+    model::{Listen, Playlist, Settings, SharedTrack, Track},
     query,
     scan::{self, ScanProgress},
 };
@@ -519,6 +520,66 @@ fn details_item<'a>(
         .or(playing)
 }
 
+/// Keep the earlier rows for Repeat all, and the exact selected occurrence if an ID repeats.
+fn view_queue(
+    mut rows: Vec<SharedTrack>,
+    start: usize,
+    shuffle: bool,
+    reason: &str,
+) -> (Vec<QueueItem>, usize) {
+    if shuffle {
+        let pinned = start > 0 && start < rows.len();
+        if pinned {
+            rows.swap(0, start);
+        }
+        rows[usize::from(pinned)..].shuffle(&mut rand::thread_rng());
+    }
+    let unreleased = catalogue_ui::unreleased_ids();
+    let mut items = Vec::with_capacity(rows.len());
+    let mut first = None;
+    for (index, track) in rows.into_iter().enumerate() {
+        if track.missing || unreleased.contains(&track.id) {
+            continue;
+        }
+        if index == start {
+            first = Some(items.len());
+        }
+        items.push(QueueItem {
+            track,
+            reason: reason.to_owned(),
+        });
+    }
+    let start = if shuffle {
+        0
+    } else {
+        first.unwrap_or(items.len())
+    };
+    (items, start)
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::{SharedTrack, Track, view_queue};
+
+    #[test]
+    fn view_queue_shares_rows_and_keeps_repeated_tracks() {
+        let row = |id: &str, missing| {
+            SharedTrack::from(Track {
+                id: id.into(),
+                missing,
+                ..Default::default()
+            })
+        };
+        let rows = vec![row("a", false), row("b", true), row("a", false)];
+        let (items, start) = view_queue(rows.clone(), 2, false, "playlist");
+        assert_eq!((items.len(), start), (2, 1));
+        assert!(std::ptr::eq(&*items[start].track, &*rows[2]));
+        let (items, start) = view_queue(rows.clone(), 2, true, "playlist");
+        assert_eq!((items.len(), start), (2, 0));
+        assert!(std::ptr::eq(&*items[start].track, &*rows[2]));
+    }
+}
+
 enum Event {
     Imported(ScanProgress),
     /// A music folder was stopped (`music_folders`): its path, and how many songs left.
@@ -527,9 +588,12 @@ enum Event {
     /// A whole folder went into a playlist (or a new one): the folder, and the line to show
     /// (`Ok`), or the core's sentence (`Err`). With the new playlist's id, it opens.
     FolderPlaylist(String, Result<(String, Option<String>), String>),
-    Loaded(u64, Vec<Track>, usize),
+    Loaded(u64, Vec<SharedTrack>, usize),
     /// More of the same list: its generation, where the block starts, and the songs.
-    LoadedMore(u64, usize, Vec<Track>),
+    LoadedMore(u64, usize, Vec<SharedTrack>),
+    /// A concurrent insert or deletion changed the page while its remainder was loading.
+    LoadChanged(u64),
+    Ratings(ratings::Saved),
     Groups(u64, Vec<library::Group>),
     History(Box<needle_core::history::HistoryStats>, Vec<Listen>, usize),
     DayListens(chrono::NaiveDate, Result<Vec<Listen>, String>),
@@ -693,6 +757,8 @@ pub struct AppView {
     found_shown: u64,
     found_error: Option<String>,
     find_generation: u64,
+    /// The search wanted now (its number), so an older one stops early.
+    find_wanted: std::sync::Arc<std::sync::atomic::AtomicU64>,
     find_text:String,
     select_when_found:bool,
     /// Search before typing: what was looked for before, and the genres and decades to browse
@@ -755,7 +821,8 @@ pub struct AppView {
     back: Vec<Page>,
     /// Pages left by going back, for going forward again (a new page clears it).
     forward: Vec<Page>,
-    tracks: Vec<Track>,
+    tracks: Vec<SharedTrack>,
+    ratings: ratings::Ratings,
     /// Bumped whenever `tracks` changes; lets `header()` cache total duration & distinct artist
     /// count in O(1) instead of scanning all 10,000+ tracks and allocating a HashSet every frame.
     tracks_rev: u64,
@@ -1479,12 +1546,7 @@ impl AppView {
             let sender = sender.clone();
             artist_photos::PhotoLoader::start(
                 move |name| artist_photos::tile_photo(&fast, name),
-                move |name| {
-                    needle_core::media::artist_image(&slow, name, false)
-                        .ok()
-                        .flatten()
-                        .map(|p| p.to_string_lossy().into())
-                },
+                artist_photos::folder_reader(slow),
                 move |answers| {
                     let _ = sender.send(Event::ArtistImages(answers));
                 },
@@ -1652,6 +1714,7 @@ impl AppView {
             found_shown: 0,
             found_error: None,
             find_generation: 0,
+            find_wanted: Default::default(),
             find_text:String::new(),
             select_when_found:false,
             search_recent: vec![],
@@ -1700,6 +1763,12 @@ impl AppView {
             genre_view: 0,
             genre_by_plays: false,
             genre_art: None,
+            ratings: ratings::Ratings::new(
+                library.clone(),
+                player.clone(),
+                plugins.clone(),
+                sender.clone(),
+            ),
             playlist_saves: playlist_saves::PlaylistSaves::new(library.clone()),
             library,
             player,
@@ -2205,6 +2274,9 @@ impl AppView {
             || playback.current.as_ref().map(|i| &i.track.id)
                 != self.playback.current.as_ref().map(|i| &i.track.id);
         self.playback = playback;
+        if let Some(item) = &mut self.playback.current {
+            self.ratings.overlay(&mut item.track);
+        }
         self.poll_web_sign_in(cx);
         #[cfg(debug_assertions)]
         if bench::fake_sound_loading(self) {
@@ -2352,8 +2424,16 @@ impl AppView {
                     self.lookup_busy = false;
                     self.loading = false;
                 }
-                Event::Loaded(generation, tracks, total) => {
+                Event::Ratings(saved) => self.ratings_saved(saved),
+                Event::LoadChanged(generation) => {
                     if generation == self.generation {
+                        self.refresh(cx);
+                    }
+                }
+                Event::Loaded(generation, mut tracks, total) => {
+                    if generation == self.generation {
+                        let complete = tracks.len() >= total;
+                        self.ratings.arriving(&mut tracks, complete);
                         self.tracks = tracks;
                         self.tracks_changed();
                         // The covers of what shows first come before the others that wait.
@@ -2375,8 +2455,10 @@ impl AppView {
                         self.complete_album();
                     }
                 }
-                Event::LoadedMore(generation, from, tracks) => {
+                Event::LoadedMore(generation, from, mut tracks) => {
                     if generation == self.generation && from == self.tracks.len() {
+                        let complete = from + tracks.len() >= self.matched_total;
+                        self.ratings.arriving(&mut tracks, complete);
                         self.tracks.extend(tracks);
                         self.tracks_changed();
                         if self.tracks.len() >= self.matched_total {
@@ -2725,6 +2807,7 @@ impl AppView {
                 }
                 Event::SearchFailed(generation, error) => {
                     if generation == self.generation {
+                        self.ratings.end_load();
                         self.query_error = Some(error);
                         self.loading = false;
                     }
@@ -2920,6 +3003,14 @@ impl AppView {
         }
     }
 
+    fn next_generation(&mut self) -> u64 {
+        self.ratings.end_load();
+        self.generation += 1;
+        self.load_generation
+            .store(self.generation, Ordering::Relaxed);
+        self.generation
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let choice = self.artist_choice();
         let _slow = bench::Slow::new("refresh");
@@ -2933,7 +3024,10 @@ impl AppView {
         if self.page.is_grid() || self.page == Page::Search {
             self.refresh_source_index();
         }
+        // Cancel the previous load even when the new page has no rows or its filter is invalid.
+        let generation = self.next_generation();
         if !self.page.is_tracks() {
+            self.loading = false;
             return;
         }
         // An account playlist whose songs wait: they are read now ("Loading songs…").
@@ -2959,12 +3053,12 @@ impl AppView {
                 )
             };
         }
-        self.generation += 1;
-        let generation = self.generation;
-        match query::compile(&expression, chrono::Utc::now().timestamp()) {
+        // A shuffled or spread rule has the same order only within one read.
+        let whole = match query::compile(&expression, chrono::Utc::now().timestamp()) {
             Ok(q) => {
                 self.query_error = None;
                 self.explanation = Some(q.explanation);
+                q.order.contains("random") || q.spread.is_some()
             }
             Err(error) => {
                 self.query_error = Some(error.to_string());
@@ -2973,7 +3067,7 @@ impl AppView {
                 cx.notify();
                 return;
             }
-        }
+        };
         if !self.loading {
             self.loading_since = Instant::now();
         }
@@ -2991,9 +3085,8 @@ impl AppView {
         let sender = self.sender.clone();
         let manual = self.manual_playlist();
         let filter = self.search_text(cx);
-        self.load_generation
-            .store(generation, std::sync::atomic::Ordering::Relaxed);
         let current = self.load_generation.clone();
+        let library = library.with_cancel(current.clone(), generation);
         if self.page.is_grid() {
             let page = self.page.clone();
             // Grid pages have no loaded tracks; playing them fetches every match.
@@ -3001,6 +3094,9 @@ impl AppView {
             self.tracks_changed();
             self.matched_total = usize::MAX;
             std::thread::spawn(move || {
+                if current.load(Ordering::Relaxed) != generation {
+                    return;
+                }
                 let result = match &page {
                     Page::Albums => library.albums(&expression).map(library::album_groups),
                     Page::Artists => library
@@ -3017,15 +3113,15 @@ impl AppView {
             cx.notify();
             return;
         }
-        // A shuffled or spread rule is read in one go: its order is only the same within one
-        // read.
-        let whole = query::compile(&expression, chrono::Utc::now().timestamp())
-            .is_ok_and(|q| q.order.contains("random") || q.spread.is_some());
         std::thread::spawn(move || {
+            let wanted = || current.load(Ordering::Relaxed) == generation;
+            if !wanted() {
+                return;
+            }
             let result = (|| -> Result<needle_core::database::SearchPage> {
                 if let Some(list) = manual {
                     let mut tracks = library.playlist_tracks(&list)?;
-                    if !filter.is_empty() {
+                    if !filter.is_empty() && wanted() {
                         let ids = library
                             .search_ids(&filter)?
                             .into_iter()
@@ -3040,27 +3136,65 @@ impl AppView {
                     library.search_page(&expression, 0, FIRST_ROWS)
                 }
             })();
-            let total = match result {
-                Ok(page) => {
-                    let (shown, total) = (page.tracks.len(), page.total);
-                    let _ = sender.send(Event::Loaded(generation, page.tracks, total));
-                    (shown, total)
-                }
+            let page = match result {
+                Ok(page) if wanted() => page,
+                Ok(_) => return,
                 Err(e) => {
                     let _ = sender.send(Event::SearchFailed(generation, format!("{e:#}")));
                     return;
                 }
             };
-            // The rest of the list, a block at a time, while it is still the one asked for.
-            let (mut from, total) = total;
-            while from < total && current.load(std::sync::atomic::Ordering::Relaxed) == generation {
-                match library.search_page(&expression, from, MORE_ROWS) {
-                    Ok(page) if !page.tracks.is_empty() => {
-                        let count = page.tracks.len();
-                        let _ = sender.send(Event::LoadedMore(generation, from, page.tracks));
-                        from += count;
+            let (mut from, total) = (page.tracks.len(), page.total);
+            let first_ids = if from < total {
+                page.tracks.iter().map(|t| t.id.clone()).collect()
+            } else {
+                Vec::new()
+            };
+            let rows = page.tracks.into_iter().map(SharedTrack::from).collect();
+            if sender.send(Event::Loaded(generation, rows, total)).is_err()
+                || from >= total
+                || !wanted()
+            {
+                return;
+            }
+            // Indexed order can keep reading the rows directly. For other sorts work out the
+            // order once, then fetch blocks by ID instead of sorting all matches for every block.
+            let offset = from;
+            let mut append = |tracks: Vec<Track>| {
+                if tracks.is_empty() || !wanted() {
+                    return false;
+                }
+                let start = from;
+                from += tracks.len();
+                let rows = tracks.into_iter().map(SharedTrack::from).collect();
+                sender
+                    .send(Event::LoadedMore(generation, start, rows))
+                    .is_ok()
+            };
+            let result = if expression.is_empty() {
+                library.stream_default_after(&first_ids, MORE_ROWS, wanted, append)
+            } else {
+                library.search_ids(&expression).and_then(|ids| {
+                    if ids.len() != total || !ids.starts_with(&first_ids) {
+                        return Ok(false);
                     }
-                    _ => break,
+                    for block in ids[offset..].chunks(MORE_ROWS) {
+                        if !wanted() || !append(library.tracks_by_ids(block)?) {
+                            break;
+                        }
+                    }
+                    Ok(true)
+                })
+            };
+            if wanted() {
+                match result {
+                    Ok(stable) if !stable || from != total => {
+                        let _ = sender.send(Event::LoadChanged(generation));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        let _ = sender.send(Event::SearchFailed(generation, format!("{e:#}")));
+                    }
                 }
             }
         });
@@ -3242,7 +3376,7 @@ impl AppView {
             self.selection.ids = HashSet::from([track.id.clone()]);
             self.selection.anchor = Some(index);
             self.selection.cursor = Some(index);
-            self.focus_track(track.clone());
+            self.focus_track((**track).clone());
         }
         cx.notify();
     }
@@ -3289,7 +3423,7 @@ impl AppView {
     /// The item the Details panel shows and acts on (`details_item`), with the file type the
     /// core found for it once it plays (a source's song knows it only from its link).
     pub(super) fn details_track(&self) -> Option<Track> {
-        let playing = self.playback.current.as_ref().map(|c| &c.track);
+        let playing = self.playback.current.as_ref().map(|c| &*c.track);
         let mut track = details_item(
             self.focused.as_ref(),
             &self.selection.ids,
@@ -3337,12 +3471,16 @@ impl AppView {
         // Search's rows are in the page, not in the list: see `search_page::song_row`.
         self.search_reveal.set(self.page == Page::Search);
     }
-    fn selected_tracks(&self) -> Vec<Track> {
+    fn selected_rows(&self) -> impl Iterator<Item = &SharedTrack> {
         self.tracks
             .iter()
             .filter(|t| self.selection.ids.contains(&t.id))
-            .cloned()
-            .collect()
+    }
+    fn selected_shared(&self) -> Vec<SharedTrack> {
+        self.selected_rows().cloned().collect()
+    }
+    fn selected_tracks(&self) -> Vec<Track> {
+        self.selected_rows().map(|t| (**t).clone()).collect()
     }
 
     fn import_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3562,52 +3700,20 @@ impl AppView {
         let start = index;
         let complete = self.tracks.len() >= self.matched_total;
         let sender = self.sender.clone();
-        let finish = move |mut tracks: Vec<Track>, start: usize, truncated: bool| {
+        let finish = move |tracks: Vec<SharedTrack>, start: usize, truncated: bool| {
             let notice = truncated.then(|| {
                 format!(
                     "Playing the first {} matching tracks.",
                     widgets::count(PLAY_LIMIT)
                 )
             });
-            if !shuffle {
-                // Keep earlier tracks in the list so Repeat all comes back round to them.
-                let first = tracks.get(start).map(|t| t.id.clone());
-                tracks.retain(|t| !t.missing && !catalogue_ui::not_out(&t.id));
-                let start = first
-                    .and_then(|id| tracks.iter().position(|t| t.id == id))
-                    .unwrap_or(tracks.len());
-                let items = tracks
-                    .into_iter()
-                    .map(|track| QueueItem {
-                        track,
-                        reason: reason.clone(),
-                    })
-                    .collect();
-                let _ = sender.send(Event::PlayAt(items, start, notice));
-                return;
-            }
-            let mut tracks: Vec<Track> = if shuffle {
-                let first = (start > 0 || !tracks.is_empty())
-                    .then(|| tracks.get(start).cloned())
-                    .flatten();
-                tracks.shuffle(&mut rand::thread_rng());
-                if let (Some(first), true) = (first, start > 0) {
-                    tracks.retain(|t| t.id != first.id);
-                    tracks.insert(0, first);
-                }
-                tracks
+            let (items, start) = view_queue(tracks, start, shuffle, &reason);
+            let event = if shuffle {
+                Event::Play(items, notice)
             } else {
-                tracks.drain(start.min(tracks.len())..).collect()
+                Event::PlayAt(items, start, notice)
             };
-            tracks.retain(|t| !t.missing && !catalogue_ui::not_out(&t.id));
-            let items = tracks
-                .into_iter()
-                .map(|track| QueueItem {
-                    track,
-                    reason: reason.clone(),
-                })
-                .collect();
-            let _ = sender.send(Event::Play(items, notice));
+            let _ = sender.send(event);
         };
         if complete {
             finish(self.tracks.clone(), index, false);
@@ -3628,7 +3734,11 @@ impl AppView {
             match result {
                 Ok(tracks) => {
                     let truncated = tracks.len() >= PLAY_LIMIT;
-                    finish(tracks, start, truncated)
+                    finish(
+                        tracks.into_iter().map(SharedTrack::from).collect(),
+                        start,
+                        truncated,
+                    )
                 }
                 Err(e) => {
                     let _ = error.send(Event::Error(format!("{e:#}")));
@@ -3642,27 +3752,24 @@ impl AppView {
         self.toast.as_ref().map(|t| t.text.clone())
     }
 
-    fn play_tracks(&mut self, tracks: Vec<Track>, reason: &str) {
-        let items = tracks
+    fn queue_items(tracks: Vec<impl Into<SharedTrack>>, reason: &str) -> Vec<QueueItem> {
+        tracks
             .into_iter()
+            .map(Into::into)
             .filter(|t| !t.missing)
             .map(|track| QueueItem {
                 track,
                 reason: reason.into(),
             })
-            .collect();
+            .collect()
+    }
+    fn play_tracks(&mut self, tracks: Vec<impl Into<SharedTrack>>, reason: &str) {
+        let items = Self::queue_items(tracks, reason);
         let _ = self.sender.send(Event::Play(items, None));
     }
-    fn enqueue(&mut self, tracks: Vec<Track>) {
+    fn enqueue(&mut self, tracks: Vec<impl Into<SharedTrack>>) {
         let count = tracks.len();
-        let items = tracks
-            .into_iter()
-            .filter(|t| !t.missing)
-            .map(|track| QueueItem {
-                track,
-                reason: "Added to the queue by you".into(),
-            })
-            .collect();
+        let items = Self::queue_items(tracks, "Added to the queue by you");
         let _ = self.sender.send(Event::Enqueue(
             items,
             if count == 1 {
@@ -3672,16 +3779,9 @@ impl AppView {
             },
         ));
     }
-    fn play_next(&mut self, tracks: Vec<Track>) {
+    fn play_next(&mut self, tracks: Vec<impl Into<SharedTrack>>) {
         let count = tracks.len();
-        let items = tracks
-            .into_iter()
-            .filter(|t| !t.missing)
-            .map(|track| QueueItem {
-                track,
-                reason: "Chosen to play next by you".into(),
-            })
-            .collect();
+        let items = Self::queue_items(tracks, "Chosen to play next by you");
         self.player.send(Command::PlayNext(items));
         self.notify(if count == 1 {
             "Playing next.".into()
@@ -3695,67 +3795,6 @@ impl AppView {
         } else if !self.tracks.is_empty() {
             self.play_view(self.selection.cursor.unwrap_or(0), false, cx);
         }
-    }
-
-    fn set_rating(&mut self, ids: &[String], rating: i64) {
-        // The heart pops for a click, not for Ctrl+D.
-        if motion::by_key() {
-            self.heart_pop = None;
-        }
-        if let [id] = ids
-            && rating >= 4
-            && !motion::by_key()
-        {
-            let serial = self.heart_pop.as_ref().map_or(0, |(_, n)| n + 1);
-            self.heart_pop = Some((id.clone(), serial));
-        }
-        // A music video of a song: the heart and stars are the song's (one heart for both).
-        // The playing copy shows the new stars at once.
-        if let Some(item) = self
-            .playback
-            .current
-            .as_mut()
-            .filter(|c| ids.contains(&c.track.id))
-        {
-            item.track.rating = rating;
-        }
-        let ids: Vec<String> = ids.iter().map(|id| self.heart_target(id)).collect();
-        for id in &ids {
-            if let Err(e) = self.library.rate(id, rating) {
-                self.fail(e.to_string());
-                return;
-            }
-            // A song from a music server is rated on the server too.
-            if id.starts_with("src-") {
-                self.plugins.send(needle_core::plugins::PluginEvent::Rated {
-                    track_id: id.clone(),
-                    stars: rating,
-                });
-            }
-            for track in self.tracks.iter_mut().filter(|t| &t.id == id) {
-                track.rating = rating;
-            }
-            if let Some(track) = self.focused.as_mut().filter(|t| &t.id == id) {
-                track.rating = rating;
-            }
-            // The player's copies too: the Details panel shows the playing song from them.
-            self.player.send(Command::Rated(id.clone(), rating));
-        }
-    }
-
-    /// What a heart or stars on `id` act on: its own row; for a music video of a song in the
-    /// queue, the song (`video::heart_id`), as the phones do.
-    fn heart_target(&self, id: &str) -> String {
-        if self.library.track(id).ok().flatten().is_some() {
-            return id.to_string();
-        }
-        self.playback
-            .current
-            .iter()
-            .chain(self.playback.queue.iter())
-            .find(|i| i.track.id == id)
-            .and_then(|i| needle_core::video::heart_id(&self.library, &i.track))
-            .unwrap_or_else(|| id.to_string())
     }
 
     fn add_to_playlist(&mut self, playlist_id: &str, tracks: Vec<Track>) {
@@ -3793,12 +3832,12 @@ impl AppView {
         // `Library::save_playlist_changes`).
         let opened = playlist.clone();
         // A song is in a playlist once.
-        let mut new: Vec<String> = vec![];
-        for track in tracks {
-            if !playlist.track_ids.contains(&track.id) && !new.contains(&track.id) {
-                new.push(track.id);
-            }
-        }
+        let mut held: HashSet<String> = playlist.track_ids.iter().cloned().collect();
+        let new: Vec<String> = tracks
+            .into_iter()
+            .map(|track| track.id)
+            .filter(|id| held.insert(id.clone()))
+            .collect();
         if new.is_empty() {
             self.notify(format!("Already in “{}”.", playlist.name));
             return;
@@ -3862,17 +3901,18 @@ impl AppView {
         if before.as_ref().is_some_and(|b| ids.contains(b)) {
             return;
         }
+        let chosen: HashSet<&String> = ids.iter().collect();
         let moving: Vec<String> = playlist
             .track_ids
             .iter()
-            .filter(|id| ids.contains(id))
+            .filter(|id| chosen.contains(id))
             .cloned()
             .collect();
         if moving.is_empty() {
             // Songs from elsewhere dropped here: add them at that spot.
             return self.insert_into_playlist(&opened, playlist, ids.to_vec(), before, cx);
         }
-        playlist.track_ids.retain(|id| !ids.contains(id));
+        playlist.track_ids.retain(|id| !chosen.contains(id));
         self.insert_into_playlist(&opened, playlist, moving, before, cx);
     }
 
@@ -3888,7 +3928,8 @@ impl AppView {
     ) {
         // Songs already in it (dropped again from elsewhere) are not added twice.
         let mut ids = ids;
-        ids.retain(|id| !playlist.track_ids.contains(id));
+        let held: HashSet<&String> = playlist.track_ids.iter().collect();
+        ids.retain(|id| !held.contains(id));
         ids.dedup();
         let at = before
             .and_then(|b| playlist.track_ids.iter().position(|id| *id == b))
@@ -3923,7 +3964,7 @@ impl AppView {
         // As shown when the change was made: only the change is saved (see
         // `Library::save_playlist_changes`).
         let opened = playlist.clone();
-        let ids: Vec<String> = self.selected_tracks().into_iter().map(|t| t.id).collect();
+        let ids: HashSet<String> = self.selected_rows().map(|track| track.id.clone()).collect();
         let before = playlist.track_ids.len();
         playlist.track_ids.retain(|id| !ids.contains(id));
         let removed = before - playlist.track_ids.len();
@@ -4376,6 +4417,8 @@ impl AppView {
 impl Drop for AppView {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
+        self.next_generation();
+        self.ratings.finish();
         self.persist_settings();
         self.player.shutdown();
     }
@@ -5013,13 +5056,13 @@ impl Render for AppView {
                 }
             }))
             .on_action(cx.listener(|this, _: &PlayNextSelection, _, _| {
-                let selected = this.selected_tracks();
+                let selected = this.selected_shared();
                 if !selected.is_empty() {
                     this.play_next(selected);
                 }
             }))
             .on_action(cx.listener(|this, _: &EnqueueSelection, _, _| {
-                let selected = this.selected_tracks();
+                let selected = this.selected_shared();
                 if !selected.is_empty() {
                     this.enqueue(selected);
                 }
@@ -5036,7 +5079,7 @@ impl Render for AppView {
                 if this.menu_key("enter", window, cx) || this.crate_key("enter", window, cx) {
                     return;
                 }
-                let selected = this.selected_tracks();
+                let selected = this.selected_shared();
                 if selected.len() > 1 {
                     let reason = this.reason(cx);
                     this.play_tracks(selected, &reason);
@@ -5053,13 +5096,16 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &EditTags, window, cx| this.edit_tags(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleFavorite, _, cx| {
                 motion::key_started();
-                let selected = this.selected_tracks();
-                let rating = if selected.iter().all(|t| t.rating >= 4) {
-                    0
-                } else {
-                    5
-                };
-                let ids: Vec<String> = selected.into_iter().map(|t| t.id).collect();
+                let mut rating = 0;
+                let ids: Vec<String> = this
+                    .selected_rows()
+                    .map(|t| {
+                        if t.rating < 4 {
+                            rating = 5;
+                        }
+                        t.id.clone()
+                    })
+                    .collect();
                 this.set_rating(&ids, rating);
                 cx.notify();
             }))

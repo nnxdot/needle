@@ -168,8 +168,9 @@ impl<S: Source + SongTime> Deck<S> {
         let rate = inner.sample_rate().max(1);
         let channels = inner.channels().max(1) as usize;
         let base = inner.song_time();
+        let capacity = (HISTORY_SECONDS * rate as f64) as usize;
         Self {
-            capacity: (HISTORY_SECONDS * rate as f64) as usize,
+            capacity,
             inner,
             grabs: control.grabs.load(Ordering::Acquire),
             motors: control.motors.load(Ordering::Acquire),
@@ -178,8 +179,9 @@ impl<S: Source + SongTime> Deck<S> {
             id: Arc::from(id),
             rate,
             channels,
-            sound: Vec::new(),
-            places: Vec::new(),
+            // All the room is taken here: growing later would copy it all on the output thread.
+            sound: Vec::with_capacity(capacity * channels),
+            places: Vec::with_capacity(capacity),
             base,
             written: 0,
             ended: false,

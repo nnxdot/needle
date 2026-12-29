@@ -182,7 +182,7 @@ impl Worker {
     pub(super) fn pairs_due(&mut self) {
         // The pair kept beside the library first (no request), once per item in a run.
         self.fill_pairs();
-        let mut tracks: Vec<Track> = vec![];
+        let mut tracks = vec![];
         tracks.extend(self.queue.active.as_ref().map(|i| i.track.clone()));
         let next = self.queue.staged.front().or(self.queue.pending.front());
         tracks.extend(next.map(|i| i.track.clone()));
@@ -471,7 +471,7 @@ mod tests {
         let id = track.id.clone();
         s.rig.run(Command::PlayAt(
             vec![QueueItem {
-                track,
+                track: track.into(),
                 reason: "Songs".into(),
             }],
             0,
@@ -538,7 +538,7 @@ mod tests {
         let mut s = super::super::video_run::tests::setup();
         let (_, mut video) = super::super::video_run::tests::pair_items_as("88", 30.);
         video.track.catalogue.as_mut().unwrap().picture = "https://i.example/v88/small.jpg".into();
-        play(&mut s, video.track.clone());
+        play(&mut s, (*video.track).clone());
         let (source, id) = video::video_of(&video.track).unwrap();
         let large = "https://i.example/v88/maxres.jpg";
         video::keep(
@@ -555,7 +555,15 @@ mod tests {
             },
         );
         tick_for(&mut s, Duration::from_millis(100));
-        let playing = s.rig.worker.queue.active.clone().unwrap().track;
+        let playing = s
+            .rig
+            .worker
+            .queue
+            .active
+            .clone()
+            .unwrap()
+            .track
+            .into_track();
         assert_eq!(playing.catalogue.unwrap().picture, large);
         assert_eq!(
             video::still_of(&s.rig.state().current.unwrap().track).as_deref(),
@@ -667,7 +675,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        play(&mut s, song_item.track.clone());
+        play(&mut s, (*song_item.track).clone());
         assert!(other(&s).is_some());
     }
 
@@ -683,7 +691,7 @@ mod tests {
         old_row.catalogue = None;
         library.upsert(&old_row).unwrap();
         let queued = QueueItem {
-            track: catalogue::song_track(&song("45", true)),
+            track: catalogue::song_track(&song("45", true)).into(),
             reason: "Album".into(),
         };
         let queue = Queue {
@@ -1031,7 +1039,7 @@ mod tests {
         let items: Vec<QueueItem> = ["65", "66", "67"]
             .into_iter()
             .map(|n| QueueItem {
-                track: unpaired(n),
+                track: unpaired(n).into(),
                 reason: "Songs".into(),
             })
             .collect();
@@ -1475,7 +1483,8 @@ mod tests {
                 title: "Video".into(),
                 duration: 120.,
                 ..Default::default()
-            }),
+            })
+            .into(),
             reason: "From a music source".into(),
         };
         let mut song = catalogue::song_track(&CatalogueSong {
@@ -1489,7 +1498,7 @@ mod tests {
         });
         song.duration = 120.;
         let song = QueueItem {
-            track: song,
+            track: song.into(),
             reason: "Songs".into(),
         };
         // Both streams are here (kept from an earlier play).
@@ -1531,7 +1540,11 @@ mod tests {
             // Never dropped: it goes on.
             tick_for(s, Duration::from_millis(2500));
             let state = s.rig.state();
-            assert_eq!(state.current.map(|c| c.track.id), Some(id), "still it");
+            assert_eq!(
+                state.current.map(|c| c.track.id.clone()),
+                Some(id),
+                "still it"
+            );
             assert!(state.playing);
         };
         plays(&mut s, &video);

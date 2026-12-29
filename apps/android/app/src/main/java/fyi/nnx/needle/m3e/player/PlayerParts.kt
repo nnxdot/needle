@@ -242,7 +242,7 @@ fun rememberHeart(song: Song): Heart {
                 showMessage(if (likesOn != null) it.message ?: "${likesOn.name} did not take the like." else "Could not change favorites: ${it.message}")
             }
             busy = false
-            NeedleApp.instance.libraryChanged()
+            NeedleApp.instance.ratingChanged(song)
         }
     }
 }

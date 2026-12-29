@@ -726,7 +726,7 @@ impl AppView {
                             .iter()
                             .cloned()
                             .map(|track| super::QueueItem {
-                                track,
+                                track: track.into(),
                                 reason: reason.clone(),
                             })
                             .collect();

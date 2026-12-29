@@ -564,7 +564,7 @@ impl AppView {
                 .child(faint("Pick something from your library.", cx))
                 .into_any_element();
         };
-        let track = item.track.clone();
+        let track = (*item.track).clone();
         // A video of a song shows its song's heart, in the same place (a video has no library
         // row of its own).
         let hearted = needle_core::video::is_video(&track)
@@ -1318,7 +1318,7 @@ impl AppView {
                         cx.notify();
                     }))
             }));
-        let current = self.playback.current.as_ref().map(|c| c.track.clone());
+        let current = self.playback.current.as_ref().map(|c| (*c.track).clone());
         big_glass_holding(div(), 20., super::glass::Holds::Lists, cx)
             .id("big-pane")
             .occlude()
@@ -1501,7 +1501,7 @@ impl AppView {
             _ => return None,
         };
         let p = pal(cx);
-        let track = self.playback.current.as_ref().map(|c| c.track.clone());
+        let track = self.playback.current.as_ref().map(|c| (*c.track).clone());
         let row = |id: &'static str,
                    icon: &'static str,
                    label: String,

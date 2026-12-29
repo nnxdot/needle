@@ -36,6 +36,18 @@ internal fun Playback.followVideoAfter(previous: Playback?): Boolean =
 internal fun Playback.widgetsChangedSince(previous: Playback?): Boolean =
     previous == null || playing != previous.playing || current?.id != previous.current?.id
 
+/** Only the local notification poll supplies samples, never the displayed computer state. */
+internal class LocalSample(val playback: Playback, val readAt: Long) {
+    fun fresh(now: Long, backgroundIdle: Boolean, remote: Boolean): Playback? =
+        playback.takeIf { backgroundIdle && !remote && now - readAt in 0L..500L }
+
+    fun changedSince(previous: LocalSample?): Boolean =
+        previous == null || playback.widgetsChangedSince(previous.playback) ||
+            playback.queueVersion != previous.playback.queueVersion ||
+            playback.error != previous.playback.error || playback.loading != previous.playback.loading ||
+            playback.switchState != previous.playback.switchState
+}
+
 /** Holds Needle's core for the whole app: the screens and the background player share it. */
 class NeedleApp : Application() {
     lateinit var core: Needle
@@ -64,8 +76,18 @@ class NeedleApp : Application() {
     /** A press from outside the app (a widget): the loop below looks at once, and closely for a moment. */
     private val wakeUp = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     @Volatile private var wokeAt = 0L
+    @Volatile private var notificationSample: LocalSample? = null
+
+    internal fun notificationRead(local: Playback?, readAt: Long) {
+        val previous = notificationSample
+        val sample = local?.let { LocalSample(it, readAt) }
+        notificationSample = sample
+        if (sample != null && sample.changedSince(previous) && backgroundIdle) wakeUp.trySend(Unit)
+    }
+
     fun wake() {
         wokeAt = android.os.SystemClock.uptimeMillis()
+        notificationSample = null
         wakeUp.trySend(Unit)
     }
 
@@ -120,9 +142,21 @@ class NeedleApp : Application() {
     /** Changes whenever the library may have changed (a scan finished), so lists load again. */
     val libraryVersion = MutableStateFlow(0)
 
+    /** A rating can change Favorites, but leaves the Songs index in the same order. */
+    val songOrderVersion = MutableStateFlow(0)
+    data class RatingChange(val revision: Long, val id: String?)
+    val ratingChange = MutableStateFlow(RatingChange(0L, null))
+    fun ratingChanged(song: Song) {
+        // A video's heart may belong to another row. Refresh the visible page in that case.
+        ratingChange.update { RatingChange(it.revision + 1, song.id.takeUnless { song.isVideo }) }
+        libraryVersion.update { it + 1 }
+        wake()
+    }
+
     /** The library changed: pages read it again. Safe from any thread (none is lost). */
     fun libraryChanged() {
         fyi.nnx.needle.ui.invalidateFileStamps()
+        songOrderVersion.update { it + 1 }
         libraryVersion.update { it + 1 }
     }
     val themeVersion = MutableStateFlow(0)
@@ -308,8 +342,10 @@ class NeedleApp : Application() {
             // Video follows the phone even while the widgets show the computer.
             var previousLocal: Playback? = null
             while (isActive) {
-                val local = core.playback()
                 val pc = _remote.value
+                val local = notificationSample?.fresh(
+                    android.os.SystemClock.uptimeMillis(), backgroundIdle && !wasScanning, pc != null || _remoteShown.value,
+                ) ?: core.playback()
                 // Once shown, the computer's player stays while nothing plays here, so pausing
                 // the computer does not swap it for the phone's paused song.
                 val showPc = pc?.current != null && !local.playing &&
@@ -344,10 +380,14 @@ class NeedleApp : Application() {
                 }
                 if (wasScanning != scan.running) artistPicturesAllowed()
                 wasScanning = scan.running
-                // Nothing to follow closely while Needle is out of sight and nothing plays.
+                // Out of sight, one look a second is enough for the widgets and a watch.
                 // Just after a widget's press too, so the widget shows it at once.
-                val busy = !backgroundIdle || playback.playing || scan.running
-                kotlinx.coroutines.withTimeoutOrNull(if (busy) 200L else 2000L) { wakeUp.receive() }
+                val wait = when {
+                    !backgroundIdle || scan.running -> 200L
+                    playback.playing -> 1000L
+                    else -> 2000L
+                }
+                kotlinx.coroutines.withTimeoutOrNull(wait) { wakeUp.receive() }
             }
         }
         // Needle on the computer, once a second while connected to it; slower while backgrounded and idle.

@@ -76,7 +76,7 @@ impl AppView {
             .map(|(i, track)| {
                 let (play, queue) = (track.clone(), track.clone());
                 let item = |track: needle_core::model::Track| QueueItem {
-                    track,
+                    track: track.into(),
                     reason: "From your server".into(),
                 };
                 div()

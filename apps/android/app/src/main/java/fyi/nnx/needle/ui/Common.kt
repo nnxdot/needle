@@ -125,8 +125,13 @@ object LoadErrors {
 
 /** Loading, a completed value (including empty/null), and failure remain distinct. */
 @Composable
-fun <T> rememberLoaded(vararg keys: Any?, cache: Boolean = true, load: Needle.() -> T): LoadedState<T> {
-    val version by NeedleApp.instance.libraryVersion.collectAsState()
+fun <T> rememberLoaded(
+    vararg keys: Any?,
+    cache: Boolean = true,
+    changes: kotlinx.coroutines.flow.StateFlow<Int> = NeedleApp.instance.libraryVersion,
+    load: Needle.() -> T,
+): LoadedState<T> {
+    val version by changes.collectAsState()
     var attempt by remember(*keys) { mutableStateOf(0) }
     // A change in the library (a heart, a scan) reloads quietly: what shows stays until the new
     // answer comes. New keys (another album, another song) are other data, so they show loading.
@@ -350,10 +355,15 @@ fun <T> libraryWrite(
     work: () -> T,
     failed: (Throwable) -> Unit = { showMessage(it.message ?: "That did not work") },
     done: (T) -> Unit = {},
-) {
+) = writeAndRefresh(work, failed, NeedleApp.instance::libraryChanged, done)
+
+fun ratingWrite(song: Song, work: () -> Unit, failed: (Throwable) -> Unit, done: (Unit) -> Unit) =
+    writeAndRefresh(work, failed, { NeedleApp.instance.ratingChanged(song) }, done)
+
+private fun <T> writeAndRefresh(work: () -> T, failed: (Throwable) -> Unit, refresh: () -> Unit, done: (T) -> Unit) {
     NeedleApp.instance.scope.launch(Dispatchers.Main) {
         withContext(Dispatchers.IO) { runCatching(work) }.onSuccess(done).onFailure(failed)
-        NeedleApp.instance.libraryChanged()
+        refresh()
     }
 }
 

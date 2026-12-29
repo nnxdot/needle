@@ -194,28 +194,15 @@ impl Library {
         } else {
             "listens_track_stats"
         };
-        let mut stmt = db.prepare(&format!(
-            "SELECT track_id, sum(qualified), count(*), sum(seconds), max(artist), max(album) FROM listens INDEXED BY {index} WHERE started_at >= ? AND started_at < ? GROUP BY track_id"
-        ))?;
-        type Totals = (usize, usize, f64);
         let add = |into: &mut Totals, from: Totals| {
             into.0 += from.0;
             into.1 += from.1;
             into.2 += from.2;
         };
-        let mut tracks: Vec<HistoryTop> = vec![];
         let mut artists: HashMap<String, Totals> = HashMap::new();
         let mut albums: HashMap<String, HashMap<String, Totals>> = HashMap::new();
-        let mut rows = stmt.query([from, to])?;
-        while let Some(row) = rows.next()? {
+        stats.top_tracks = ranked_tracks(&db, index, from, to, |artist, album, totals| {
             stats.distinct_tracks += 1;
-            let totals: Totals = (
-                row.get::<_, i64>(1)? as usize,
-                row.get::<_, i64>(2)? as usize,
-                row.get(3)?,
-            );
-            let artist = row.get_ref(4)?.as_str().unwrap_or_default();
-            let album = row.get_ref(5)?.as_str().unwrap_or_default();
             if !artist.is_empty() {
                 match artists.get_mut(artist) {
                     Some(into) => add(into, totals),
@@ -232,25 +219,7 @@ impl Library {
                     None => drop(by_artist.insert(artist.to_string(), totals)),
                 }
             }
-            if tracks.len() < 10
-                || tracks
-                    .iter()
-                    .any(|t| (t.plays, t.seconds) < (totals.0, totals.2))
-            {
-                tracks.push(HistoryTop {
-                    track_id: row.get(0)?,
-                    artist: artist.into(),
-                    album: album.into(),
-                    plays: totals.0,
-                    listens: totals.1,
-                    seconds: totals.2,
-                    ..Default::default()
-                });
-                if tracks.len() > 40 {
-                    tracks = rank(tracks);
-                }
-            }
-        }
+        })?;
         let mut folded: HashMap<String, HistoryTop> = HashMap::new();
         for (artist, totals) in artists {
             let top = folded
@@ -281,15 +250,66 @@ impl Library {
             }
         }
         stats.top_albums = rank(folded.into_values().collect());
-        stats.top_tracks = rank(tracks);
-        let mut title = db.prepare(
-            "SELECT title FROM listens INDEXED BY listens_track_stats WHERE track_id=? AND started_at >= ? AND started_at < ? ORDER BY started_at DESC LIMIT 1",
-        )?;
-        for top in &mut stats.top_tracks {
-            top.title = title.query_row(params![top.track_id, from, to], |r| r.get(0))?;
-        }
         Ok(stats)
     }
+    /// The same top ten as history_stats, for choosing a radio seed. No calendars,
+    /// artist/album aggregation or artwork searches are needed here.
+    pub fn top_history_tracks(&self, since: i64) -> Result<Vec<HistoryTop>> {
+        let db = self.connection()?;
+        ranked_tracks(&db, "listens_range_stats", since, i64::MAX, |_, _, _| {})
+    }
+}
+
+type Totals = (usize, usize, f64);
+
+fn ranked_tracks(
+    db: &Connection,
+    index: &str,
+    from: i64,
+    to: i64,
+    mut visit: impl FnMut(&str, &str, Totals),
+) -> Result<Vec<HistoryTop>> {
+    let mut stmt = db.prepare(&format!(
+            "SELECT track_id, sum(qualified), count(*), sum(seconds), max(artist), max(album) FROM listens INDEXED BY {index} WHERE started_at >= ? AND started_at < ? GROUP BY track_id"
+        ))?;
+    let mut tracks: Vec<HistoryTop> = vec![];
+    let mut rows = stmt.query([from, to])?;
+    while let Some(row) = rows.next()? {
+        let totals: Totals = (
+            row.get::<_, i64>(1)? as usize,
+            row.get::<_, i64>(2)? as usize,
+            row.get(3)?,
+        );
+        let artist = row.get_ref(4)?.as_str().unwrap_or_default();
+        let album = row.get_ref(5)?.as_str().unwrap_or_default();
+        visit(artist, album, totals);
+        if tracks.len() < 10
+            || tracks
+                .iter()
+                .any(|t| (t.plays, t.seconds) < (totals.0, totals.2))
+        {
+            tracks.push(HistoryTop {
+                track_id: row.get(0)?,
+                artist: artist.into(),
+                album: album.into(),
+                plays: totals.0,
+                listens: totals.1,
+                seconds: totals.2,
+                ..Default::default()
+            });
+            if tracks.len() > 40 {
+                tracks = rank(tracks);
+            }
+        }
+    }
+    let mut tracks = rank(tracks);
+    let mut title = db.prepare(
+            "SELECT title FROM listens INDEXED BY listens_track_stats WHERE track_id=? AND started_at >= ? AND started_at < ? ORDER BY started_at DESC LIMIT 1",
+        )?;
+    for top in &mut tracks {
+        top.title = title.query_row(params![top.track_id, from, to], |r| r.get(0))?;
+    }
+    Ok(tracks)
 }
 
 /// Converts UTC instants to local time, querying the zone once per UTC day unless
@@ -446,6 +466,10 @@ mod tests {
 
         let recent = library.history_stats(Some(local(2024, 3, 2, 0))).unwrap();
         assert_eq!(recent.listens, 4);
+        assert_eq!(
+            library.top_history_tracks(local(2024, 3, 2, 0)).unwrap(),
+            recent.top_tracks
+        );
         assert_eq!(recent.days[0].date, "2024-03-02");
         assert_eq!(recent.top_artists[0].artist, "Bob");
         assert_eq!(recent.top_artists.len(), 1);

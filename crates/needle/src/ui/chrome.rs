@@ -1048,7 +1048,7 @@ impl AppView {
         let p = pal(cx);
         // With the sung line under it, the bar gives up the room under its controls.
         let lyrics_under = !self.settings.layout.player_on_top && self.sung_line().is_some();
-        let current = self.playback.current.as_ref().map(|i| i.track.clone());
+        let current = self.playback.current.as_ref().map(|i| (*i.track).clone());
         let wide = width > px(1180.);
         let (path, path_detail, exclusive) = self.signal_path(cx);
         // Where the playing song is from: its mark beside the format chip.
@@ -1972,7 +1972,7 @@ impl AppView {
     /// repeat and the mini player, the volume line, the heart; the name shortens last.
     fn top_player(&self, corner: f32, hidden: bool, width: f32, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
-        let current = self.playback.current.as_ref().map(|i| i.track.clone());
+        let current = self.playback.current.as_ref().map(|i| (*i.track).clone());
         let buttons = if cfg!(target_os = "macos") {
             0.
         } else {

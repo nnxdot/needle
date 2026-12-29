@@ -115,7 +115,8 @@ fun CataloguePlaylist.route() = Route.SourcePlaylist(source.id, id, title, cover
 fun albumSource(album: Album): SongSource? {
     if (!marksOn() || album.key.startsWith(SourceRowPrefix)) return null
     val index by SourceMarks.index.collectAsState()
-    return index.album(album.title, album.artist, album.songs.toInt())
+    val key = remember(album.key) { runCatching { org.json.JSONArray(album.key) }.getOrNull() } ?: return null
+    return index.album(key.optString(1), key.optString(0), album.songs.toInt())
 }
 
 /** A library artist's source, when all their songs come from one (and the marks are on). */

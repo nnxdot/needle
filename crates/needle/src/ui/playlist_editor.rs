@@ -590,14 +590,20 @@ impl AppView {
         size: f32,
         cx: &App,
     ) -> AnyElement {
-        self.playlist_cover_rounded(picture, tracks, size, (size * 0.06).clamp(3., 8.), cx)
+        self.playlist_cover_rounded(
+            picture,
+            tracks.iter(),
+            size,
+            (size * 0.06).clamp(3., 8.),
+            cx,
+        )
     }
 
     /// The same cover with corners of `radius` (the list pages' header).
-    pub(super) fn playlist_cover_rounded(
+    pub(super) fn playlist_cover_rounded<'a>(
         &self,
         picture: Option<&str>,
-        tracks: &[Track],
+        tracks: impl Iterator<Item = &'a Track> + Clone,
         size: f32,
         radius: f32,
         cx: &App,
@@ -607,14 +613,14 @@ impl AppView {
         }
         // Different albums first, so the four squares differ.
         let mut seen = std::collections::HashSet::new();
+        let first = tracks.clone().next();
         let covers: Vec<&Track> = tracks
-            .iter()
             .filter(|t| t.artwork.is_some() && seen.insert(track_seed(t)))
             .take(4)
             .collect();
         if covers.len() < 4 {
             return super::widgets::artwork_rounded(
-                covers.first().copied().or(tracks.first()),
+                covers.first().copied().or(first),
                 size,
                 radius,
                 cx,

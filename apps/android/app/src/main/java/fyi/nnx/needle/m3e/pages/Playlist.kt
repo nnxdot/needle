@@ -100,7 +100,7 @@ import kotlinx.coroutines.withContext
 private fun fyi.nnx.needle.core.Needle.playlistOrGone(id: String): fyi.nnx.needle.core.PlaylistDetail? = try {
     playlistDetail(id)
 } catch (error: Exception) {
-    if (playlists().any { it.id == id }) throw error else null
+    if (playlistById(id) != null) throw error else null
 }
 
 /** Route.Playlist. */
@@ -118,7 +118,7 @@ fun PlaylistScreen(route: Route.Playlist) {
             Ui.leavePlaylist.tryEmit(route.id)
         }
     }
-    val summary by rememberLoaded(route.id) { playlists().firstOrNull { it.id == route.id } }
+    val summary by rememberLoaded(route.id) { playlistById(route.id) }
     val playing = rememberPlayingId()
     val state = rememberLazyListState()
     // An account playlist listed but not read yet: its songs are read now ("Loading songs…").

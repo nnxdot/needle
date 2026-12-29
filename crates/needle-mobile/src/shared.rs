@@ -120,7 +120,7 @@ impl Needle {
             station
                 .into_iter()
                 .map(|track| QueueItem {
-                    track,
+                    track: track.into(),
                     reason: reason.clone(),
                 })
                 .collect(),

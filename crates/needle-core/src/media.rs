@@ -983,16 +983,10 @@ fn moves(bytes: &[u8]) -> Option<&'static str> {
     .then_some("gif")
 }
 
-/// Where a music server's moving cover for this song's album is kept, without its
-/// extension, and whether it was looked for already: `(base, found)`. `found` is the kept
-/// picture, or `None` when the server's cover was still (or not looked for yet).
-fn server_moving_kept(
-    library: &Library,
-    track: &Track,
-) -> Option<(PathBuf, Option<PathBuf>, bool)> {
+/// One cover per album. A song without an album has its own.
+pub(crate) fn server_moving_cover_key(track: &Track) -> Option<String> {
     let (plugin, id) = track.source()?;
-    // One cover per album, as the covers are fetched; a song without an album has its own.
-    let key = if track.album.is_empty() {
+    Some(if track.album.is_empty() {
         format!("{plugin}/{id}")
     } else {
         format!(
@@ -1000,10 +994,23 @@ fn server_moving_kept(
             track.album_artist.to_lowercase(),
             track.album.to_lowercase()
         )
-    };
+    })
+}
+
+fn server_moving_base(library: &Library, key: &str) -> PathBuf {
     let folder = library.directory.join("artwork").join("moving");
     forget_old_still_marks(&folder);
-    let base = folder.join(&blake3::hash(key.as_bytes()).to_hex()[..32]);
+    folder.join(&blake3::hash(key.as_bytes()).to_hex()[..32])
+}
+
+/// Where a music server's moving cover for this song's album is kept, without its
+/// extension, and whether it was looked for already: `(base, found)`. `found` is the kept
+/// picture, or `None` when the server's cover was still (or not looked for yet).
+fn server_moving_kept(
+    library: &Library,
+    track: &Track,
+) -> Option<(PathBuf, Option<PathBuf>, bool)> {
+    let base = server_moving_base(library, &server_moving_cover_key(track)?);
     let found = ["webp", "gif"]
         .iter()
         .map(|kind| base.with_extension(kind))
@@ -1103,10 +1110,15 @@ pub fn fetch_server_moving_cover(library: &Library, track: &Track) -> Option<Pat
 /// Forget a music server song's album's moving cover, and that it was looked for, so it is
 /// asked for again (Refresh everything).
 pub fn forget_server_moving_cover(library: &Library, track: &Track) {
-    if let Some((base, _, _)) = server_moving_kept(library, track) {
-        for kind in ["webp", "gif", "still"] {
-            let _ = std::fs::remove_file(base.with_extension(kind));
-        }
+    if let Some(key) = server_moving_cover_key(track) {
+        forget_server_moving_cover_by_key(library, &key);
+    }
+}
+
+pub(crate) fn forget_server_moving_cover_by_key(library: &Library, key: &str) {
+    let base = server_moving_base(library, key);
+    for kind in ["webp", "gif", "still"] {
+        let _ = std::fs::remove_file(base.with_extension(kind));
     }
 }
 

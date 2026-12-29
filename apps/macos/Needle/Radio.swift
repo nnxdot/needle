@@ -118,13 +118,12 @@ struct RadioPage: View {
         let shown = seed.flatMap { s in s.songId.map { ($0, s.title) } }
         Task {
             let started = await store.ask { core -> (String, UInt32) in
-                let top = try core.stats(days: 30).topSongs.compactMap { s in s.songId.map { ($0, s.title) } }
-                let any = try core.songs().randomElement().map { ($0.id, $0.title) }
-                // The first that can start one (a song whose file is gone cannot).
+                if let (id, title) = shown, let count = try? core.radioFrom(id: id) { return (title, count) }
                 var why: Error = NeedleError.Failed(message: "Add music first")
-                for (id, title) in [shown].compactMap({ $0 }) + top + [any].compactMap({ $0 }) {
-                    do { return (title, try core.radioFrom(id: id)) } catch { why = error }
+                for seed in try core.stationSeeds() {
+                    do { return (seed.title, try core.radioFrom(id: seed.id)) } catch { why = error }
                 }
+                if let fallback = try core.anySong() { return (fallback.title, try core.radioFrom(id: fallback.id)) }
                 throw why
             }
             if case let (title, n)? = started { store.notify("Radio from “\(title)”: \(count(Int(n), "song")).") }

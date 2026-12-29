@@ -41,6 +41,51 @@ fn private_file_access_accepts_canonical_paths_and_excludes_shared_files() {
 }
 
 #[test]
+fn any_song_is_one_that_can_play_and_one_playlist_is_as_the_list_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let needle = Needle::new(dir.path().to_string_lossy().into()).unwrap();
+    assert!(needle.any_song().unwrap().is_none());
+    for number in 0..40 {
+        needle
+            .library
+            .upsert(&Track {
+                id: format!("s{number}"),
+                path: format!("/{number}.wav"),
+                title: format!("Song {number}"),
+                artwork: Some(format!("/{number}.jpg")),
+                missing: number != 7,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    for _ in 0..20 {
+        assert_eq!(needle.any_song().unwrap().unwrap().title, "Song 7");
+    }
+    for (id, songs, query) in [
+        ("two", vec!["s7", "s8"], None),
+        ("rule", vec![], Some("title contains 7")),
+    ] {
+        let playlist = StoredPlaylist {
+            id: id.into(),
+            name: id.to_uppercase(),
+            track_ids: songs.into_iter().map(str::to_owned).collect(),
+            query: query.map(str::to_owned),
+            ..Default::default()
+        };
+        needle.library.save_playlist(&playlist).unwrap();
+        let one = needle.playlist_by_id(id.into()).unwrap().unwrap();
+        assert_eq!((one.name, one.songs), (id.to_uppercase(), 1));
+        assert_eq!(
+            (one.smart, one.mosaic),
+            (query.is_some(), vec!["/7.jpg".to_owned()])
+        );
+    }
+    assert_eq!(needle.playlists().unwrap().len(), 2);
+    assert!(needle.playlist_by_id("gone".into()).unwrap().is_none());
+    needle.shutdown();
+}
+
+#[test]
 fn visible_playlist_occurrences_and_theme_ownership_are_stable() {
     let dir = tempfile::tempdir().unwrap();
     let needle = Needle::new(dir.path().to_string_lossy().into()).unwrap();

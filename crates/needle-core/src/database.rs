@@ -3,7 +3,7 @@ use crate::{
     query,
 };
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{
     collections::{HashMap, HashSet},
     ops::{Deref, DerefMut},
@@ -25,6 +25,35 @@ fn fits_rule(db: &Connection, q: &query::Query) -> Result<bool> {
             <= i64::try_from(q.limit)?)
 }
 
+// Shuffled IDs and artwork use the same compact grouping columns after the
+// missing flag and payload. The shuffle includes missing rows even when the
+// caller only wants playable results.
+fn spread_columns(field: Option<&str>) -> &'static str {
+    match field {
+        Some("album") => ",t.album_artist,t.album",
+        Some("genre") => ",t.genre",
+        Some(_) => ",t.artist",
+        None => "",
+    }
+}
+
+fn spread_row_key(row: &rusqlite::Row<'_>, field: &str) -> Result<String> {
+    let value = row.get_ref(2)?.as_str()?;
+    let album = if field == "album" {
+        row.get_ref(3)?.as_str()?
+    } else {
+        ""
+    };
+    Ok(query::spread_key(field, value, album))
+}
+
+/// The first path inside a folder, and the first after them all: a range for the path index.
+pub(crate) fn paths_inside(folder: &str, separator: char) -> (String, String) {
+    let base = folder.trim_end_matches(['/', '\\']);
+    let after = char::from(separator as u8 + 1);
+    (format!("{base}{separator}"), format!("{base}{after}"))
+}
+
 struct ConnectionPool {
     path: PathBuf,
     idle: Mutex<Vec<Connection>>,
@@ -43,6 +72,7 @@ impl std::fmt::Debug for ConnectionPool {
 /// whenever it is not inside an open transaction.
 pub struct PooledConnection {
     conn: Option<Connection>,
+    cancellable: bool,
     pool: Arc<ConnectionPool>,
 }
 
@@ -61,11 +91,15 @@ impl DerefMut for PooledConnection {
 
 impl Drop for PooledConnection {
     fn drop(&mut self) {
-        if let Some(conn) = self.conn.take()
+        if let Some(mut conn) = self.conn.take()
             && conn.is_autocommit()
             && let Ok(mut idle) = self.pool.idle.lock()
             && idle.len() < MAX_POOLED_CONNECTIONS
         {
+            if self.cancellable && conn.progress_handler(0, None::<fn() -> bool>).is_err() {
+                // A connection still carrying the old request must never be reused.
+                return;
+            }
             idle.push(conn);
         }
     }
@@ -74,6 +108,7 @@ impl Drop for PooledConnection {
 #[derive(Clone, Debug)]
 pub struct Library {
     pub directory: PathBuf,
+    request: Option<(Arc<std::sync::atomic::AtomicU64>, u64)>,
     pool: Arc<ConnectionPool>,
 }
 /// Where a playlist save went: saved as asked, or (with `note`) somewhere else too.
@@ -131,7 +166,11 @@ impl Library {
             path: directory.join("library.db"),
             idle: Mutex::new(Vec::new()),
         });
-        let library = Self { directory, pool };
+        let library = Self {
+            directory,
+            pool,
+            request: None,
+        };
         std::fs::create_dir_all(library.directory.join("artwork"))?;
         std::fs::create_dir_all(library.directory.join("backups"))?;
         let db = library.connection()?;
@@ -154,6 +193,11 @@ impl Library {
             CREATE INDEX IF NOT EXISTS tracks_rating_order ON tracks(rating DESC,id);
             CREATE INDEX IF NOT EXISTS tracks_added ON tracks(added_at);
             CREATE INDEX IF NOT EXISTS tracks_hash ON tracks(content_hash);
+            CREATE INDEX IF NOT EXISTS tracks_cue_audio ON tracks(json_extract(data,'$.cue.audio'))
+                WHERE json_extract(data,'$.cue.audio') IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS tracks_legacy_size ON tracks(json_extract(data,'$.file_size'))
+                WHERE content_hash <> '' AND (content_hash < 'q1:' OR content_hash >= 'q1;')
+                AND json_extract(data,'$.cue') IS NULL;
             CREATE INDEX IF NOT EXISTS tracks_year ON tracks(year);
             CREATE INDEX IF NOT EXISTS tracks_bpm ON tracks(bpm);
             CREATE INDEX IF NOT EXISTS tracks_search_order ON tracks(artist COLLATE NOCASE,album COLLATE NOCASE,disc,track_number,id);
@@ -199,14 +243,44 @@ impl Library {
         crate::find::migrate(&db)?;
         Ok(library)
     }
+    /// Scope cancellation to this read request, including its parallel queries.
+    /// Each SQLite hook is unregistered before its connection can be reused.
+    pub fn with_cancel(
+        &self,
+        generation: Arc<std::sync::atomic::AtomicU64>,
+        expected: u64,
+    ) -> Self {
+        Self {
+            request: Some((generation, expected)),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn canceled(&self) -> bool {
+        self.request.as_ref().is_some_and(|(generation, expected)| {
+            generation.load(std::sync::atomic::Ordering::Relaxed) != *expected
+        })
+    }
+
+    fn checkout(&self, mut conn: Connection) -> Result<PooledConnection> {
+        if let Some((generation, expected)) = self.request.clone() {
+            conn.progress_handler(
+                2000,
+                Some(move || generation.load(std::sync::atomic::Ordering::Relaxed) != expected),
+            )?;
+        }
+        Ok(PooledConnection {
+            conn: Some(conn),
+            cancellable: self.request.is_some(),
+            pool: Arc::clone(&self.pool),
+        })
+    }
+
     pub fn connection(&self) -> Result<PooledConnection> {
         if let Ok(mut idle) = self.pool.idle.lock()
             && let Some(conn) = idle.pop()
         {
-            return Ok(PooledConnection {
-                conn: Some(conn),
-                pool: Arc::clone(&self.pool),
-            });
+            return self.checkout(conn);
         }
         let db = Connection::open(&self.pool.path)?;
         db.busy_timeout(Duration::from_secs(10))?;
@@ -247,10 +321,7 @@ impl Library {
         db.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4096;",
         )?;
-        Ok(PooledConnection {
-            conn: Some(db),
-            pool: Arc::clone(&self.pool),
-        })
+        self.checkout(db)
     }
     /// Forgets the songs on this computer whose file is gone (marked missing) or is one of
     /// `broken` (files that can no longer be read). Songs from servers stay. Their playlists
@@ -353,8 +424,8 @@ impl Library {
     /// IDs of tracks matching `expression` (without deserializing track JSON).
     pub fn search_ids(&self, expression: &str) -> Result<Vec<String>> {
         let query = query::compile(expression, chrono::Utc::now().timestamp())?;
-        if query.spread.is_some() {
-            return Ok(self.search(expression)?.into_iter().map(|t| t.id).collect());
+        if let Some(field) = query.spread {
+            return self.spread_ids(&query, field, false);
         }
         let db = self.connection()?;
         let sql = format!(
@@ -483,16 +554,41 @@ impl Library {
             .query_map(rusqlite::params_from_iter(q.parameters), Self::row_track)?
             .collect::<rusqlite::Result<_>>()?)
     }
+    fn spread_ids(
+        &self,
+        q: &query::Query,
+        field: &str,
+        playable_only: bool,
+    ) -> Result<Vec<String>> {
+        let db = self.connection()?;
+        let mut stmt = db.prepare_cached(&format!(
+            "SELECT t.missing,t.id{} FROM {} WHERE ({}) ORDER BY {} LIMIT {}",
+            spread_columns(Some(field)),
+            q.from(),
+            q.filter(),
+            q.order,
+            q.limit
+        ))?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(&q.parameters))?;
+        let mut grouped = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = if playable_only && row.get::<_, bool>(0)? {
+                None
+            } else {
+                Some(row.get::<_, String>(1)?)
+            };
+            grouped.push((spread_row_key(row, field)?, id));
+        }
+        Ok(query::spread_by_key(grouped.into_iter())
+            .flatten()
+            .collect())
+    }
+
     /// Playable track IDs matching `expression` in rule order, without hydrating full track JSON.
     pub fn available_ids(&self, expression: &str) -> Result<Vec<String>> {
         let q = query::compile(expression, chrono::Utc::now().timestamp())?;
-        if q.spread.is_some() {
-            return Ok(self
-                .search(expression)?
-                .into_iter()
-                .filter(|t| !t.missing)
-                .map(|t| t.id)
-                .collect());
+        if let Some(field) = q.spread {
+            return self.spread_ids(&q, field, true);
         }
         let db = self.connection()?;
         let sql = if fits_rule(&db, &q)? {
@@ -522,7 +618,11 @@ impl Library {
     pub fn available_count(&self, expression: &str) -> Result<usize> {
         let q = query::compile(expression, chrono::Utc::now().timestamp())?;
         let db = self.connection()?;
-        let sql = if fits_rule(&db, &q)? {
+        Self::available_count_on(&db, &q, fits_rule(&db, &q)?)
+    }
+
+    fn available_count_on(db: &Connection, q: &query::Query, fits: bool) -> Result<usize> {
+        let sql = if fits {
             format!(
                 "SELECT count(*) FROM {} WHERE ({}) AND t.missing=0",
                 q.from(),
@@ -539,7 +639,7 @@ impl Library {
         };
         let count: i64 = db
             .prepare_cached(&sql)?
-            .query_row(rusqlite::params_from_iter(q.parameters), |r| r.get(0))?;
+            .query_row(rusqlite::params_from_iter(&q.parameters), |r| r.get(0))?;
         Ok(count as usize)
     }
 
@@ -560,28 +660,9 @@ impl Library {
         let need_art = playlist.cover.is_none();
         if let Some(expr) = &playlist.query {
             let q = query::compile(expr, chrono::Utc::now().timestamp())?;
-            if q.spread.is_none() && q.order != "random()" {
+            if !need_art || (q.spread.is_none() && q.order != "random()") {
                 let fits = fits_rule(db, &q)?;
-                let count_sql = if fits {
-                    format!(
-                        "SELECT count(*) FROM {} WHERE ({}) AND t.missing=0",
-                        q.from(),
-                        q.filter()
-                    )
-                } else {
-                    format!(
-                        "SELECT count(*) FROM (SELECT t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0",
-                        q.from(),
-                        q.filter(),
-                        q.order,
-                        q.limit
-                    )
-                };
-                let count: i64 = db
-                    .prepare_cached(&count_sql)?
-                    .query_row(rusqlite::params_from_iter(q.parameters.iter()), |r| {
-                        r.get(0)
-                    })?;
+                let count = Self::available_count_on(db, &q, fits)?;
                 let mut mosaic = Vec::new();
                 if need_art && count > 0 {
                     let art_sql = if fits {
@@ -615,38 +696,46 @@ impl Library {
                     }
                 }
                 let first = mosaic.first().cloned();
-                return Ok((count as usize, first, mosaic));
+                return Ok((count, first, mosaic));
             }
-            let tracks = {
-                let sql = format!(
-                    "SELECT t.data,t.rating,t.play_count,t.last_played,t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}",
-                    q.from(),
-                    q.filter(),
-                    q.order,
-                    q.limit
-                );
-                let mut stmt = db.prepare_cached(&sql)?;
-                let list: Vec<Track> = stmt
-                    .query_map(rusqlite::params_from_iter(q.parameters), Self::row_track)?
-                    .collect::<rusqlite::Result<_>>()?;
-                match q.spread {
-                    Some(field) => query::spread(list, field),
-                    None => list,
-                }
-            };
-            let mut count = 0usize;
+            // Count and artwork must come from the same random draw. Missing songs take
+            // their place in the spread just as they do before filtering a full playlist.
+            let extra = spread_columns(q.spread);
+            let sql = format!(
+                "SELECT t.missing,json_extract(t.data,'$.artwork'){extra} FROM {} WHERE ({}) ORDER BY {} LIMIT {}",
+                q.from(),
+                q.filter(),
+                q.order,
+                q.limit
+            );
+            let mut stmt = db.prepare_cached(&sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(&q.parameters))?;
+            let mut count = 0;
             let mut mosaic = Vec::new();
-            for t in tracks {
-                if t.missing {
-                    continue;
-                }
-                count += 1;
-                if need_art
-                    && mosaic.len() < 4
-                    && let Some(art) = t.artwork
+            let mut grouped = Vec::new();
+            while let Some(row) = rows.next()? {
+                let missing: bool = row.get(0)?;
+                count += usize::from(!missing);
+                let art = if missing {
+                    None
+                } else {
+                    row.get::<_, Option<String>>(1)?
+                };
+                if let Some(field) = q.spread {
+                    grouped.push((spread_row_key(row, field)?, art));
+                } else if mosaic.len() < 4
+                    && let Some(art) = art
                     && !mosaic.contains(&art)
                 {
                     mosaic.push(art);
+                }
+            }
+            for art in query::spread_by_key(grouped.into_iter()).flatten() {
+                if !mosaic.contains(&art) {
+                    mosaic.push(art);
+                    if mosaic.len() == 4 {
+                        break;
+                    }
                 }
             }
             let first = mosaic.first().cloned();
@@ -813,6 +902,49 @@ impl Library {
             .execute("UPDATE tracks SET rating=? WHERE id=?", params![rating, id])?;
         Ok(())
     }
+    /// Many songs in one save: a save of its own for each is what made a large selection slow.
+    pub fn rate_many(&self, ids: &[String], rating: i64) -> Result<()> {
+        if !(0..=5).contains(&rating) {
+            bail!("Rating must be between 0 and 5")
+        }
+        let mut connection = self.connection()?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        {
+            let mut update = transaction
+                .prepare_cached("UPDATE tracks SET rating=?1 WHERE id=?2 AND rating<>?1")?;
+            for id in ids {
+                update.execute(params![rating, id])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+    /// One cover for the songs that share it, in one save that writes nothing else of them.
+    pub(crate) fn set_artwork(&self, ids: &[&str], artwork: &str) -> Result<usize> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut changed = 0;
+        for id in ids {
+            changed += transaction
+                .prepare_cached("UPDATE tracks SET data=json_set(data,'$.artwork',?1) WHERE id=?2")?
+                .execute([artwork, id])?;
+        }
+        transaction.commit()?;
+        Ok(changed)
+    }
+    /// Which of these ids are songs of the library.
+    pub fn known_ids(&self, ids: &[String]) -> Result<HashSet<String>> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare_cached("SELECT 1 FROM tracks WHERE id=?")?;
+        let mut known = HashSet::with_capacity(ids.len());
+        for id in ids {
+            if statement.exists([id])? {
+                known.insert(id.clone());
+            }
+        }
+        Ok(known)
+    }
     pub fn roots(&self) -> Result<Vec<String>> {
         let db = self.connection()?;
         let mut statement = db.prepare("SELECT path FROM roots ORDER BY path")?;
@@ -846,11 +978,11 @@ impl Library {
         let mut folders = vec![real.as_str(), path];
         folders.dedup();
         for folder in folders {
-            let base = folder.trim_end_matches(['/', '\\']);
             for separator in ['/', '\\'] {
+                let (first, after) = paths_inside(folder, separator);
                 removed += tx.execute(
-                    "DELETE FROM tracks WHERE substr(path,1,length(?1))=?1",
-                    [format!("{base}{separator}")],
+                    "DELETE FROM tracks WHERE path>=?1 AND path<?2",
+                    [first, after],
                 )?;
             }
         }
@@ -1125,10 +1257,11 @@ impl Library {
         }
         Ok(Saved::new(merged.id, copy, why))
     }
-    /// Save a playlist as it is (the server playlists' sync).
+    #[cfg(test)]
     pub(crate) fn store_playlist(&self, playlist: &Playlist) -> Result<()> {
         Self::store_playlist_on(&*self.connection()?, playlist)
     }
+    /// Save a playlist as it is (the server playlists' sync).
     pub(crate) fn store_playlist_on(db: &Connection, playlist: &Playlist) -> Result<()> {
         db.execute("INSERT INTO playlists VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,data=excluded.data", params![playlist.id,playlist.name,serde_json::to_string(playlist)?])?;
         Ok(())
@@ -1467,6 +1600,56 @@ pub fn canonical_root(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_cover_is_all_that_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = Library::open(directory.path()).unwrap();
+        for id in ["a", "b", "c"] {
+            let track = Track {
+                id: id.into(),
+                path: format!("/{id}.flac"),
+                title: format!("Song {id}"),
+                rating: 3,
+                ..Default::default()
+            };
+            library.upsert(&track).unwrap();
+        }
+        let before = library.track("a").unwrap().unwrap();
+        let given = library.set_artwork(&["a", "c", "not here"], "/covers/it's.img");
+        assert_eq!(given.unwrap(), 2);
+        let expected = Track {
+            artwork: Some("/covers/it's.img".into()),
+            ..before
+        };
+        assert_eq!(library.track("a").unwrap().unwrap(), expected);
+        assert_eq!(library.track("b").unwrap().unwrap().artwork, None);
+        assert_eq!(
+            library.track("c").unwrap().unwrap().artwork,
+            expected.artwork
+        );
+    }
+
+    #[test]
+    fn a_rating_saved_before_the_first_sync_write_survives_the_update() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = Library::open(directory.path()).unwrap();
+        let mut track = Track {
+            id: "t".into(),
+            path: "/t.flac".into(),
+            ..Default::default()
+        };
+        library.upsert(&track).unwrap();
+        let mut connection = library.connection().unwrap();
+        let tx = connection.transaction().unwrap();
+        // The sync has the old rating. A second connection saves a heart before
+        // the sync writes its first metadata change.
+        library.rate("t", 4).unwrap();
+        track.title = "Renamed".into();
+        Library::upsert_on(&tx, &track).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(library.track("t").unwrap().unwrap().rating, 4);
+    }
     #[test]
     fn persistence_query_and_history_are_consistent() {
         let dir = tempfile::tempdir().unwrap();
@@ -1594,6 +1777,99 @@ mod tests {
     }
 
     #[test]
+    fn shuffled_ids_use_only_grouping_columns_and_filter_after_the_draw() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Library::open(dir.path()).unwrap();
+        let mut tracks = Vec::new();
+        for (i, artist) in ["a", "A", "B", "B", "c", "c"].into_iter().enumerate() {
+            let track = Track {
+                id: i.to_string(),
+                path: format!("/{i}.wav"),
+                artist: artist.into(),
+                album_artist: (i % 2).to_string(),
+                album: (i / 3).to_string(),
+                genre: (i % 3).to_string(),
+                missing: i == 2,
+                ..Default::default()
+            };
+            db.upsert(&track).unwrap();
+            tracks.push(track);
+        }
+        // Make an unrelated field unreadable by the full Track decoder.
+        db.connection()
+            .unwrap()
+            .execute(
+                "UPDATE tracks SET data=json_set(data,'$.duration','invalid')",
+                [],
+            )
+            .unwrap();
+        for field in ["artist", "album", "genre"] {
+            let rule = format!("shuffle by {field}");
+            assert_eq!(db.search_ids(&rule).unwrap().len(), 6);
+            assert_eq!(db.available_ids(&rule).unwrap().len(), 5);
+            let mut draw = query::compile(&rule, 0).unwrap();
+            draw.order = "t.id".into();
+            draw.limit = 5;
+            let expected: Vec<_> = query::spread(tracks[..5].to_vec(), field)
+                .into_iter()
+                .filter(|t| !t.missing)
+                .map(|t| t.id)
+                .collect();
+            assert_eq!(db.spread_ids(&draw, field, true).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn shuffled_summaries_share_the_draw_and_respect_artist_grouping() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Library::open(dir.path()).unwrap();
+        for (i, artist) in ["", "", "Unknown artist", "B", "b", "Gone"]
+            .into_iter()
+            .enumerate()
+        {
+            let id = i.to_string();
+            db.upsert(&Track {
+                id: id.clone(),
+                path: format!("/{i}.wav"),
+                artist: artist.into(),
+                artwork: Some(id),
+                missing: i == 5,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let mut list = Playlist {
+            query: Some("shuffle by artist".into()),
+            ..Default::default()
+        };
+        let (count, first, mosaic) = db.playlist_summary(&list).unwrap();
+        assert_eq!(count, 5);
+        assert!(matches!(first.as_deref(), Some("0" | "1" | "2")));
+        assert_eq!(mosaic.first(), first.as_ref());
+        assert_eq!(mosaic.len(), 4);
+        for query in [
+            "shuffle",
+            "shuffle by artist",
+            "shuffle by album",
+            "shuffle by genre",
+        ] {
+            list.query = Some(format!("{query} limit 3"));
+            for _ in 0..10 {
+                let (count, first, mosaic) = db.playlist_summary(&list).unwrap();
+                assert!((2..=3).contains(&count));
+                assert_eq!(mosaic.len(), count);
+                assert_eq!(mosaic.first(), first.as_ref());
+                assert!(!mosaic.iter().any(|id| id == "5"));
+            }
+        }
+        list.cover = Some("custom".into());
+        list.query = Some("shuffle by artist".into());
+        assert_eq!(db.playlist_summary(&list).unwrap(), (5, None, vec![]));
+        list.query = Some("order by path desc limit 1".into());
+        assert_eq!(db.playlist_summary(&list).unwrap(), (0, None, vec![]));
+    }
+
+    #[test]
     fn ratings_are_bounded_and_survive_rescans() {
         let dir = tempfile::tempdir().unwrap();
         let db = Library::open(dir.path()).unwrap();
@@ -1609,6 +1885,19 @@ mod tests {
         }
         assert!(db.rate("t", 6).is_err());
         assert!(db.rate("t", -1).is_err());
+        let ids = ["t".to_string(), "not here".to_string()];
+        db.rate_many(&ids, 2).unwrap();
+        assert_eq!(db.track("t").unwrap().unwrap().rating, 2);
+        db.connection().unwrap().execute_batch(
+            "CREATE TRIGGER reject_noop BEFORE UPDATE OF rating ON tracks WHEN OLD.rating = NEW.rating
+             BEGIN SELECT RAISE(FAIL,'redundant update'); END;"
+        ).unwrap();
+        db.rate_many(&ids, 2).unwrap();
+        db.rate_many(&["t".to_string(), "t".to_string()], 4)
+            .unwrap();
+        assert!(db.rate_many(&ids, 6).is_err());
+        assert_eq!(db.known_ids(&ids).unwrap(), HashSet::from(["t".into()]));
+        db.rate("t", 5).unwrap();
         db.upsert(&track).unwrap();
         assert_eq!(db.track("t").unwrap().unwrap().rating, 5);
         assert_eq!(db.search("rating = 5").unwrap().len(), 1);

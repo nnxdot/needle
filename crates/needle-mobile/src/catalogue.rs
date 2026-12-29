@@ -27,7 +27,7 @@ pub(crate) fn queue_command(songs: &[core::CatalogueSong], next: bool) -> Option
     let items: Vec<QueueItem> = songs
         .iter()
         .map(|song| QueueItem {
-            track: core::song_track(song),
+            track: core::song_track(song).into(),
             reason: reason.into(),
         })
         .collect();
@@ -1033,7 +1033,7 @@ impl Needle {
         let items: Vec<QueueItem> = songs
             .iter()
             .map(|song| QueueItem {
-                track: core::song_track(&song.to_core()),
+                track: core::song_track(&song.to_core()).into(),
                 reason: "From a music source".into(),
             })
             .collect();

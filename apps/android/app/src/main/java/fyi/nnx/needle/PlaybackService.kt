@@ -238,11 +238,12 @@ private class Library(private val core: Needle) : MediaLibraryService.MediaLibra
             FAVORITE -> playback?.current?.let { song ->
                 executor.execute {
                     runCatching { core.toggleFavorite(song.id) }
-                    NeedleApp.instance.libraryChanged()
+                    NeedleApp.instance.ratingChanged(song)
                 }
             }
             else -> return Futures.immediateFuture(androidx.media3.session.SessionResult(androidx.media3.session.SessionError.ERROR_NOT_SUPPORTED))
         }
+        NeedleApp.instance.wake()
         return Futures.immediateFuture(androidx.media3.session.SessionResult(androidx.media3.session.SessionResult.RESULT_SUCCESS))
     }
 
@@ -285,7 +286,7 @@ private class Library(private val core: Needle) : MediaLibraryService.MediaLibra
                     parentId.startsWith("playlist:") -> {
                         val id = parentId.removePrefix("playlist:")
                         // An account playlist whose songs wait: read now, as opening its page does.
-                        if (offset == 0u && core.playlistsPage(0u, 1000u).firstOrNull { it.id == id }?.songsWaiting == true) {
+                        if (offset == 0u && core.playlistSongsWaiting(id)) {
                             runCatching { core.readServerPlaylist(id) }
                         }
                         songs(core.playlistSongsPage(id, offset, size), parentId)
@@ -479,7 +480,9 @@ private class NeedlePlayer(
 
     private val tick = object : Runnable {
         override fun run() {
+            val readAt = android.os.SystemClock.uptimeMillis()
             val local = notification.refresh { invalidateState() }
+            NeedleApp.instance.notificationRead(local, readAt)
             onTick(local)
             handler.postDelayed(this, NotificationTick.interval(local, NeedleApp.instance.backgroundIdle, onComputer()))
         }

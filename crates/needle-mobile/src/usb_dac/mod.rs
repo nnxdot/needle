@@ -170,9 +170,11 @@ impl Needle {
             let _ = fd;
             None
         };
-        let active = active.or(descriptors::likely_configuration(&descriptors));
-        descriptors::parse_active(&descriptors, active)
-            .is_none()
+        let dac = match active {
+            Some(value) => descriptors::parse_active(&descriptors, Some(value)),
+            None => descriptors::parse(&descriptors),
+        };
+        dac.is_none()
             .then(|| format!("{name} is not a USB audio device Needle can play to"))
     }
 

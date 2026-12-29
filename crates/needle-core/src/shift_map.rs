@@ -97,19 +97,35 @@ pub fn keep(library: &crate::database::Library, track: &Track) {
 /// A playing item with no map of its pair on it: the one kept beside the library, while the
 /// two lengths are still those it was found for. True when it took one.
 pub fn fill(library: &crate::database::Library, track: &mut Track) -> bool {
-    let Some(key) = pair_key(track) else {
+    let Some(ids) = updated(library, track) else {
         return false;
     };
+    track.catalogue = Some(ids);
+    true
+}
+
+/// Leave the session's shared allocation intact unless there is a new map.
+pub(crate) fn fill_shared(
+    library: &crate::database::Library,
+    track: &mut crate::model::SharedTrack,
+) -> bool {
+    let Some(ids) = updated(library, track) else {
+        return false;
+    };
+    track.catalogue = Some(ids);
+    true
+}
+
+fn updated(library: &crate::database::Library, track: &Track) -> Option<CatalogueIds> {
+    let key = pair_key(track)?;
     if track
         .catalogue
         .as_ref()
         .is_some_and(|ids| ids.shift_lengths.is_some() && !ids.shift_parts.is_empty())
     {
-        return false;
+        return None;
     }
-    let Some(kept) = library.get_json::<KeptMap>(&key).ok().flatten() else {
-        return false;
-    };
+    let kept = library.get_json::<KeptMap>(&key).ok().flatten()?;
     let video = crate::video::is_video(track);
     let (this, other, shift) = if video {
         (kept.video_length, kept.song_length, -kept.song_shift)
@@ -117,14 +133,17 @@ pub fn fill(library: &crate::database::Library, track: &mut Track) -> bool {
         (kept.song_length, kept.video_length, kept.song_shift)
     };
     if (this - track.duration).abs() > 0.5 {
-        return false;
+        return None;
     }
-    let ids = track.catalogue.get_or_insert_with(Default::default);
+    let mut ids = track.catalogue.clone().unwrap_or_default();
     ids.other_shift = Some(shift);
     ids.shift_lengths = Some((this, other));
     ids.shift_parts = kept.parts;
+    if track.catalogue.as_ref() == Some(&ids) {
+        return None;
+    }
     note_used(library, &key);
-    true
+    Some(ids)
 }
 
 /// Two shifts closer than this are the same.

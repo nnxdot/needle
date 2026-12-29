@@ -83,7 +83,6 @@ final class Streaming {
         Task {
             await readSources()
             apple.refresh()
-            await readLibraryIDs()
             await readIndex()
         }
     }
@@ -556,81 +555,78 @@ final class Streaming {
 
     // MARK: Marks on tiles
 
-    /// Read where library albums and artists are from (on a library change, at most every 3 s).
-    @ObservationIgnored private var indexRead: Date?
+    @ObservationIgnored private var indexRead: UInt64?
+    @ObservationIgnored private var indexedSources: Set<String> = []
+    @ObservationIgnored private var indexRequest = 0
 
     /// The ids of the catalogue sources' songs that are in the library (the core's word).
     private(set) var inLibrary: Set<String> = []
 
-    /// Reads them again (every library change; one quick call per source).
-    func readLibraryIDs() async {
-        let ids = sources.map(\.id)
-        var found: Set<String> = []
-        for id in ids {
-            let rule = "path starts with \"\(SourceIDs.scheme)\(id)/\""
-            found.formUnion(await store.load { try $0.searchSongIds(query: rule) } ?? [])
-        }
-        if found != inLibrary { inLibrary = found }
-    }
-
+    /// One projected read supplies both library membership and tile marks.
     func readIndex() async {
-        // Only sources with a catalogue mark tiles; a music server's tiles stay as they were.
-        let ids = sources.map(\.id)
-        if ids.isEmpty { if !index.isEmpty { index = SourceIndex() }; return }
-        if let at = indexRead, Date().timeIntervalSince(at) < 3 { return }
-        indexRead = Date()
-        let next = await Task.detached { [store] in await SourceIndex.read(store, sources: ids) }.value
-        if next != index { index = next }
+        indexRequest &+= 1
+        let request = indexRequest
+        let ids = Set(sources.map(\.id))
+        guard !ids.isEmpty else {
+            inLibrary = []
+            index = SourceIndex()
+            indexedSources = []
+            indexRead = nil
+            return
+        }
+        guard let revision = await store.load({ try $0.sourceRevision() }),
+              request == indexRequest, revision != indexRead || ids != indexedSources else { return }
+        guard let next = await store.load({ core in
+            SourceIndex.build(try core.sourceRows(), sources: ids)
+        }), request == indexRequest, ids == Set(sources.map(\.id)) else { return }
+        indexedSources = ids
+        indexRead = revision
+        if next.members != inLibrary { inLibrary = next.members }
+        index = next.marks
     }
 }
 
 /// Where each library album and artist is from, when every one of its songs comes from one
 /// catalogue source (worked out here from the library's streamed songs; the core's summaries
 /// do not say). As `marks.rs`'s `SourceIndex`.
-struct SourceIndex: Equatable {
-    /// (album, its artist) in lower case: the source and how many of its songs come from it.
-    var albums: [String: (SongSource, Int)] = [:]
-    var artists: [String: (SongSource, Int)] = [:]
+struct SourceIndex: Sendable {
+    private struct Mark: Sendable {
+        var source: SongSource?
+        var count = 0
 
-    var isEmpty: Bool { albums.isEmpty && artists.isEmpty }
-
-    static func == (a: SourceIndex, b: SourceIndex) -> Bool {
-        a.albums.mapValues(\.1) == b.albums.mapValues(\.1) && a.artists.mapValues(\.1) == b.artists.mapValues(\.1)
-            && a.albums.mapValues(\.0.id) == b.albums.mapValues(\.0.id)
+        mutating func add(_ next: SongSource) {
+            if count == 0 { source = next }
+            else if source?.id != next.id { source = nil }
+            count += 1
+        }
     }
 
-    static func read(_ store: Store, sources: [String]) async -> SourceIndex {
+    private var albums: [String: Mark] = [:]
+    private var artists: [String: Mark] = [:]
+
+    static func build(_ rows: [SourceSongRow], sources: Set<String>) -> (marks: SourceIndex, members: Set<String>) {
         var index = SourceIndex()
-        for id in sources {
-            let rule = "path starts with \"\(SourceIDs.scheme)\(id)/\""
-            var offset: UInt32 = 0
-            while true {
-                let at = offset
-                let page = await store.load { try $0.searchSongsPage(query: rule, offset: at, size: 1000) } ?? []
-                for song in page {
-                    guard let source = song.source else { continue }
-                    let album = song.album.lowercased() + "\u{1}" + song.artist.lowercased()
-                    index.albums[album] = (source, (index.albums[album]?.1 ?? 0) + 1)
-                    let artist = song.artist.lowercased()
-                    index.artists[artist] = (source, (index.artists[artist]?.1 ?? 0) + 1)
-                }
-                if page.count < 1000 { break }
-                offset += 1000
-            }
+        var members: Set<String> = []
+        for song in rows where sources.contains(song.source.id) {
+            members.insert(song.id)
+            let album = song.album.lowercased() + "\u{1}" + song.albumArtist.lowercased()
+            index.albums[album, default: Mark()].add(song.source)
+            index.artists[song.artist.lowercased(), default: Mark()].add(song.source)
         }
-        return index
+        return (index, members)
     }
 
     /// The source of a library album, when all its songs are from it.
     func of(_ album: Album) -> SongSource? {
         guard let (artist, title) = Self.parts(album.key),
-              let (source, n) = albums[title.lowercased() + "\u{1}" + artist.lowercased()], n >= Int(album.songs) else { return nil }
-        return source
+              let mark = albums[title.lowercased() + "\u{1}" + artist.lowercased()],
+              mark.count >= Int(album.songs) else { return nil }
+        return mark.source
     }
 
     func of(artist: Artist) -> SongSource? {
-        guard let (source, n) = artists[artist.name.lowercased()], n >= Int(artist.songs) else { return nil }
-        return source
+        guard let mark = artists[artist.name.lowercased()], mark.count >= Int(artist.songs) else { return nil }
+        return mark.source
     }
 
     /// An album key's artist and title (the core's key is the JSON `[artist, album]`).

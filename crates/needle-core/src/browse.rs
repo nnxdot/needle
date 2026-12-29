@@ -70,7 +70,18 @@ pub struct Subfolder {
 
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "CREATE INDEX IF NOT EXISTS tracks_genre ON tracks(genre COLLATE NOCASE);
+        "CREATE TABLE IF NOT EXISTS source_changes (singleton INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
+        INSERT OR IGNORE INTO source_changes VALUES(1,random() >> 1);
+        CREATE TRIGGER IF NOT EXISTS source_added AFTER INSERT ON tracks
+        WHEN new.path GLOB 'source://*' BEGIN UPDATE source_changes SET revision=revision+1; END;
+        CREATE TRIGGER IF NOT EXISTS source_removed AFTER DELETE ON tracks
+        WHEN old.path GLOB 'source://*' BEGIN UPDATE source_changes SET revision=revision+1; END;
+        CREATE TRIGGER IF NOT EXISTS source_changed AFTER UPDATE OF id,path,artist,album_artist,album,missing ON tracks
+        WHEN (old.path GLOB 'source://*' OR new.path GLOB 'source://*')
+          AND (old.id,old.path,old.artist,old.album_artist,old.album,old.missing)
+           <> (new.id,new.path,new.artist,new.album_artist,new.album,new.missing)
+        BEGIN UPDATE source_changes SET revision=revision+1; END;
+        CREATE INDEX IF NOT EXISTS tracks_genre ON tracks(genre COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS tracks_album_title ON tracks(album COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS tracks_format ON tracks(format COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS tracks_plays ON tracks(play_count);
@@ -84,6 +95,110 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS tracks_has_artists ON tracks(id) WHERE json_extract(data,'$.artists') IS NOT NULL;",
     )?;
     Ok(())
+}
+
+/// The library identity, service identity and grouping keys needed by source badges.
+pub struct SourceRow {
+    pub id: String,
+    pub item_id: String,
+    pub artist: String,
+    pub album_artist: String,
+    pub album: String,
+    pub source: crate::catalogue::ItemSource,
+}
+
+impl Library {
+    /// Opaque freshness token. A new library starts with its own random revision.
+    pub fn source_revision(&self) -> Result<u64> {
+        let revision: i64 = self
+            .connection()?
+            .prepare_cached("SELECT revision FROM source_changes WHERE singleton=1")?
+            .query_row([], |r| r.get(0))?;
+        Ok(revision as u64 ^ crate::catalogue::source_generation().rotate_left(32))
+    }
+
+    /// One indexed scan, without loading the complete track documents.
+    pub fn source_rows(&self) -> Result<Vec<SourceRow>> {
+        let db = self.connection()?;
+        let mut stmt = db.prepare_cached(
+            "SELECT id,path,artist,album_artist,album FROM tracks WHERE path GLOB 'source://*' AND missing=0"
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut sources = std::collections::HashMap::<String, crate::catalogue::ItemSource>::new();
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(1)?;
+            let Some((plugin, item_id)) = crate::sources::parse_path(&path) else {
+                continue;
+            };
+            let source = match sources.get(plugin) {
+                Some(source) => source.clone(),
+                None => {
+                    let source = crate::catalogue::known_source(plugin)
+                        .unwrap_or_else(|| crate::catalogue::ItemSource::plain(plugin));
+                    sources.insert(plugin.to_owned(), source.clone());
+                    source
+                }
+            };
+            result.push(SourceRow {
+                id: row.get(0)?,
+                item_id,
+                artist: row.get(2)?,
+                album_artist: row.get(3)?,
+                album: row.get(4)?,
+                source,
+            });
+        }
+        Ok(result)
+    }
+
+    /// Continue the indexed order after the independently loaded first page. Return
+    /// false if its boundary moved. The callback must enqueue each block without waiting
+    /// for the UI, so the read transaction lasts only as long as decoding the rows.
+    pub fn stream_default_after(
+        &self,
+        first_ids: &[String],
+        block: usize,
+        wanted: impl Fn() -> bool,
+        mut consume: impl FnMut(Vec<Track>) -> bool,
+    ) -> Result<bool> {
+        if !wanted() {
+            return Ok(true);
+        }
+        let order = query::compile("", 0)?;
+        let mut db = self.connection()?;
+        let snapshot = db.transaction()?;
+        let prefix: Vec<String> = snapshot
+            .prepare_cached(&format!(
+                "SELECT t.id FROM tracks t ORDER BY {} LIMIT ?",
+                order.order
+            ))?
+            .query_map([first_ids.len() as i64], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if prefix != first_ids {
+            return Ok(false);
+        }
+        let mut stmt = snapshot.prepare_cached(&format!(
+            "SELECT t.data,t.rating,t.play_count,t.last_played,t.missing FROM tracks t ORDER BY {} LIMIT ? OFFSET ?", order.order
+        ))?;
+        let mut rows = stmt.query_map(
+            [
+                order.limit.saturating_sub(first_ids.len()) as i64,
+                first_ids.len() as i64,
+            ],
+            Self::row_track,
+        )?;
+        while wanted() {
+            let batch = rows
+                .by_ref()
+                .take(block.max(1))
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if batch.is_empty() || !wanted() || !consume(batch) {
+                break;
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// Fields whose distinct values can be listed by [`Library::field_values`].
@@ -351,13 +466,35 @@ impl Library {
              ) GROUP BY needle_lower(album_artist), needle_lower(album)
              ORDER BY count(*) DESC, min(rn) ASC LIMIT ?2",
         )?;
-        let most_played = pick_ranked(
-            "SELECT album_artist, album FROM (
-                SELECT album_artist, album, play_count, row_number() OVER () AS rn
-                FROM (SELECT album_artist, album, play_count FROM tracks WHERE play_count > 0 ORDER BY play_count DESC LIMIT ?1)
-             ) GROUP BY needle_lower(album_artist), needle_lower(album)
-             ORDER BY sum(play_count) DESC, min(rn) ASC LIMIT ?2",
-        )?;
+        // Both shelves rank the same bounded prefix. Number it before grouping so
+        // equal totals keep their old tie breaks, including at the scan boundary.
+        let mut most_played = Vec::new();
+        let mut top_artists = Vec::new();
+        {
+            let mut stmt = db.prepare_cached(
+                "WITH played AS MATERIALIZED (
+                    SELECT *, row_number() OVER () AS rn FROM (
+                        SELECT album_artist,album,artist,play_count FROM tracks
+                        WHERE play_count > 0 ORDER BY play_count DESC LIMIT ?1
+                    )
+                )
+                SELECT album_artist,album FROM (
+                    SELECT album_artist,album FROM played GROUP BY needle_lower(album_artist),needle_lower(album)
+                    ORDER BY sum(play_count) DESC,min(rn) ASC LIMIT ?2
+                ) UNION ALL SELECT artist,NULL FROM (
+                    SELECT artist FROM played GROUP BY needle_lower(artist)
+                    ORDER BY sum(play_count) DESC,artist ASC,min(rn) LIMIT ?2
+                )",
+            )?;
+            let mut rows = stmt.query(params![SCAN, limit_i64])?;
+            while let Some(row) = rows.next()? {
+                if let Some(album) = row.get::<_, Option<String>>(1)? {
+                    most_played.push((row.get(0)?, album));
+                } else {
+                    top_artists.push(row.get::<_, String>(0)?);
+                }
+            }
+        }
 
         // Deduplicate album summary lookups across the four shelves.
         let mut album_cache: std::collections::HashMap<(String, String), Option<AlbumSummary>> =
@@ -392,18 +529,6 @@ impl Library {
         };
 
         // Most played artists, aggregated in SQLite, then one summary row each.
-        let top_artists: Vec<String> = {
-            let mut stmt = db.prepare_cached(
-                "SELECT artist FROM (
-                    SELECT artist, play_count, row_number() OVER () AS rn FROM (
-                        SELECT artist, play_count FROM tracks WHERE play_count > 0 ORDER BY play_count DESC LIMIT ?1
-                    )
-                 ) GROUP BY needle_lower(artist)
-                 ORDER BY sum(play_count) DESC, artist ASC, min(rn) LIMIT ?2",
-            )?;
-            let rows = stmt.query_map(params![SCAN, limit_i64], |r| r.get::<_, String>(0))?;
-            rows.collect::<std::result::Result<_, _>>()?
-        };
         let mut artists = Vec::with_capacity(top_artists.len());
         let mut stmt = db.prepare_cached(
             "SELECT min(t.artist), count(DISTINCT t.album COLLATE NOCASE), count(*), sum(t.duration), sum(t.play_count),
@@ -451,6 +576,7 @@ impl Library {
         )?;
         let mut folders: Vec<Subfolder> = vec![];
         let mut index: std::collections::HashMap<String, usize> = Default::default();
+        let mut previous: Option<usize> = None;
         let mut rows = stmt.query([&prefix, &upper])?;
         while let Some(row) = rows.next()? {
             let path = row.get_ref(0)?.as_str()?;
@@ -459,15 +585,23 @@ impl Library {
                 continue;
             };
             let name = &rest[..cut];
-            let lower = name.to_lowercase();
-            let at = *index.entry(lower).or_insert_with(|| {
-                folders.push(Subfolder {
-                    path: format!("{prefix}{name}"),
-                    name: name.to_string(),
-                    ..Default::default()
-                });
-                folders.len() - 1
-            });
+            // The path index normally gives us a whole folder at a time. Preserve
+            // case-insensitive grouping even if its spellings are interleaved.
+            let at = if let Some(at) = previous
+                && folders[at].name == name
+            {
+                at
+            } else {
+                *index.entry(name.to_lowercase()).or_insert_with(|| {
+                    folders.push(Subfolder {
+                        path: format!("{prefix}{name}"),
+                        name: name.to_string(),
+                        ..Default::default()
+                    });
+                    folders.len() - 1
+                })
+            };
+            previous = Some(at);
             let folder = &mut folders[at];
             folder.tracks += 1;
             if folder.artwork.is_none() {
@@ -591,6 +725,144 @@ mod tests {
             ..Default::default()
         }
     }
+
+    #[test]
+    fn source_rows_follow_metadata_membership_and_missing_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Library::open(dir.path()).unwrap();
+        let token = || {
+            db.connection()
+                .unwrap()
+                .query_row("SELECT revision FROM source_changes", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        let before = token();
+        let mut t = track("local", "A", "", "Record", 1, 1, 2000, "flac");
+        db.upsert(&t).unwrap();
+        assert_eq!(token(), before);
+        for id in ["one", "two"] {
+            t.id = format!("library-{id}");
+            t.path = crate::sources::path_for(id, "with / slash");
+            db.upsert(&t).unwrap();
+        }
+        let inserted = token();
+        db.upsert(&t).unwrap();
+        db.rate_many(std::slice::from_ref(&t.id), 5).unwrap();
+        assert_eq!(inserted, token());
+        assert_ne!(before, inserted);
+        crate::catalogue::describe_sources([crate::catalogue::ItemSource {
+            name: "One service".into(),
+            ..crate::catalogue::ItemSource::plain("one")
+        }]);
+        let mut rows = db.source_rows().unwrap();
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "library-one");
+        assert_eq!(rows[0].source.name, "One service");
+        assert_eq!(rows[0].item_id, "with / slash");
+        assert_eq!(rows[1].album, rows[0].album);
+        assert_ne!(rows[1].source.id, rows[0].source.id);
+        t.album_artist = "Different".into();
+        db.upsert(&t).unwrap();
+        assert_ne!(token(), inserted);
+        t.missing = true;
+        db.upsert(&t).unwrap();
+        assert_eq!(db.source_rows().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn continuation_handles_ties_new_rows_and_canceled_consumers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Library::open(dir.path()).unwrap();
+        let insert = |id| {
+            let mut t = track(id, "A", "", "Record", 1, 1, 2000, "flac");
+            t.title = "Same".into();
+            db.upsert(&t).unwrap();
+        };
+        for id in ["b", "e", "c", "d"] {
+            insert(id);
+        }
+        let first = vec!["b".to_string(), "c".to_string()];
+        let mut rest = Vec::new();
+        assert!(
+            db.stream_default_after(
+                &first,
+                1,
+                || true,
+                |block| {
+                    rest.extend(block.into_iter().map(|t| t.id));
+                    true
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(rest, ["d", "e"]);
+        let mut blocks = 0;
+        db.stream_default_after(
+            &first,
+            1,
+            || true,
+            |_| {
+                blocks += 1;
+                false
+            },
+        )
+        .unwrap();
+        assert_eq!(blocks, 1);
+        db.stream_default_after(&first, 1, || false, |_| panic!())
+            .unwrap();
+        insert("a");
+        assert!(
+            !db.stream_default_after(&first, 1, || true, |_| panic!())
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn home_rankings_share_the_same_bounded_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        let mut t = track("0", "Åsa", "Åsa", "Álbum", 1, 1, 2000, "flac");
+        lib.upsert(&t).unwrap();
+        let empty = lib.home(5).unwrap();
+        assert!(empty.most_played.is_empty() && empty.artists.is_empty());
+        // Equal play counts are read by descending rowid, so the first played row is excluded.
+        let mut db = lib.connection().unwrap();
+        let tx = db.transaction().unwrap();
+        t.play_count = 1;
+        for i in 1..=20001 {
+            let name = match i {
+                1 => "Excluded",
+                2..=10001 => "Åsa",
+                _ => "Éva",
+            };
+            t.artist = name.into();
+            t.album_artist = name.into();
+            t.album = name.into();
+            t.id = i.to_string();
+            t.path = format!("/{i}");
+            Library::upsert_on(&tx, &t).unwrap();
+        }
+        tx.commit().unwrap();
+        let home = lib.home(5).unwrap();
+        assert_eq!(
+            home.most_played
+                .iter()
+                .map(|a| a.album.as_str())
+                .collect::<Vec<_>>(),
+            ["Éva", "Åsa"]
+        );
+        assert_eq!(
+            home.artists
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Åsa", "Éva"]
+        );
+    }
+
     #[test]
     fn decade_covers_match_the_top_thirty_rule() {
         let dir = tempfile::tempdir().unwrap();
@@ -700,6 +972,26 @@ mod tests {
         assert_eq!(limited.len(), 1);
         assert_eq!(limited[0].album, "Second");
         assert!(library.albums("year >").is_err());
+    }
+
+    #[test]
+    fn subfolder_runs_keep_later_art_and_case_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Library::open(dir.path()).unwrap();
+        for (i, name) in ["Alpha", "Alpha", "Beta", "alpha"].into_iter().enumerate() {
+            db.upsert(&Track {
+                id: i.to_string(),
+                path: format!("/music/{name}/{i}.flac"),
+                artwork: (i == 1).then(|| "cover.jpg".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let folders = db.subfolders("/music").unwrap();
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0].tracks, 3);
+        assert_eq!(folders[0].artwork.as_deref(), Some("cover.jpg"));
+        assert_eq!(folders[1].tracks, 1);
     }
 
     #[test]

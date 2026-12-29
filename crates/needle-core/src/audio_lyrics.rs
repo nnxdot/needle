@@ -516,7 +516,7 @@ impl Worker {
             return None;
         }
         let (heard, ring) = self.heard_now()?;
-        (heard == active.track.id).then(|| (active.track.clone(), ring))
+        (heard == active.track.id).then(|| ((*active.track).clone(), ring))
     }
 
     /// Each tick: what the check found goes into the pair's map; the check starts for a video
@@ -547,7 +547,7 @@ impl Worker {
             self.lyrics.filled = active;
             let library = self.library.clone();
             if let Some(item) = self.queue.active.as_mut()
-                && crate::shift_map::fill(&library, &mut item.track)
+                && crate::shift_map::fill_shared(&library, &mut item.track)
             {
                 self.queue.touch();
                 self.clock.dirty = true;
@@ -662,7 +662,7 @@ impl Worker {
             .queue
             .active
             .as_ref()
-            .map(|a| &a.track)
+            .map(|a| &*a.track)
             .filter(|t| t.id == video_id)
             .or_else(|| self.clock.left_behind.get(video_id))
             .cloned()

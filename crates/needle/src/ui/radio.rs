@@ -26,11 +26,11 @@ pub fn song_station(
     let station = library.radio(std::slice::from_ref(&track), STATION - 1)?;
     let reason = format!("Radio: like “{}”", track.title);
     let mut items = vec![QueueItem {
-        track: track.clone(),
+        track: track.clone().into(),
         reason: reason.clone(),
     }];
     items.extend(station.into_iter().map(|t| QueueItem {
-        track: t,
+        track: t.into(),
         reason: reason.clone(),
     }));
     let count = items.len();
@@ -142,7 +142,7 @@ impl AppView {
             let items = station
                 .into_iter()
                 .map(|t| QueueItem {
-                    track: t,
+                    track: t.into(),
                     reason: reason.clone(),
                 })
                 .collect();
@@ -158,7 +158,7 @@ impl AppView {
             let items = station
                 .into_iter()
                 .map(|t| QueueItem {
-                    track: t,
+                    track: t.into(),
                     reason: reason.clone(),
                 })
                 .collect();

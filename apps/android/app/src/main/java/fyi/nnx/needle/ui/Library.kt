@@ -440,12 +440,6 @@ private fun sorted(albums: List<Album>, sort: Sort) = when (sort) {
     Sort.Artist -> albums.sortedBy { it.artist.lowercase() }
 }
 
-private fun sortedSongs(songs: List<Song>, sort: Sort) = when (sort) {
-    Sort.Recent -> songs
-    Sort.Title -> songs.sortedBy { it.title.lowercase() }
-    Sort.Artist -> songs.sortedBy { it.artist.lowercase() }
-}
-
 private fun LazyGridScope.span(key: Any, content: @Composable () -> Unit) =
     item(key = key, span = { GridItemSpan(maxLineSpan) }) { content() }
 
@@ -880,14 +874,14 @@ private fun Artists(open: (Route) -> Unit, scroll: Modifier) {
 
 @Composable
 private fun Songs(sort: Sort, sortBy: (Sort) -> Unit, open: (Route) -> Unit, scroll: Modifier) {
-    val songsLoad = rememberLoaded { songs() }
+    val songsLoad = rememberSongIndex(sort == Sort.Artist)
     val songs by songsLoad
     val playing = playingSongId()
-    // Sorted once per list and order, not at every redraw.
-    val list = remember(songs, sort) { songs?.let { sortedSongs(it, sort) }.orEmpty() }
+    val list = songs?.ids.orEmpty()
     val state = rememberLazyListState()
+    val rows = rememberSongRows(songs, state, headers = 0)
     Column(Modifier.fillMaxSize().then(scroll)) {
-        KindLine(songs?.let { count(it.size, "song") }) {
+        KindLine(songs?.let { count(it.ids.size, "song") }) {
             // Songs carry no date they were added, so they sort by name or artist only.
             OrderButton(sort.label) { close ->
                 (Sort.entries - Sort.Recent).forEach { s -> OrderItem(s.label, s == sort) { close(); sortBy(s) } }
@@ -896,15 +890,16 @@ private fun Songs(sort: Sort, sortBy: (Sort) -> Unit, open: (Route) -> Unit, scr
         Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 32.dp + LocalBottomInset.current)) {
                 if (songsLoad.loading) items(8) { SongPlaceholder() }
-                items(list.size, key = { list[it].id }) { i ->
-                    val song = list[i]
-                    SongRow(song, playing == song.id, open, place = list.place(i)) {
-                        playSongs(list.map { it.id }, i)
+                items(list.size, key = { list[it] }) { i ->
+                    val song = rows[list[i]]
+                    if (song == null) SongPlaceholder()
+                    else SongRow(song, playing == song.id, open, place = Place(i, list.size, list.getOrNull(i + 1))) {
+                        playSongs(list, i)
                     }
                 }
             }
             QuickScroll(state, list.size, Modifier.align(Alignment.TopEnd).padding(top = 8.dp, bottom = LocalBottomInset.current)) { i ->
-                list.getOrNull(i)?.let { letterOf(sort, it.title, it.artist) }
+                songs?.letters?.getOrNull(i)
             }
         }
     }

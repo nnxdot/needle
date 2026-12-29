@@ -232,12 +232,46 @@ impl Needle {
         let stars = stars.min(5) as i64;
         self.library.rate(&id, stars)?;
         // The player's copies too, so the playing song shows its new stars at once.
-        self.player.send(Command::Rated(id.clone(), stars));
+        self.player.send(Command::Rated(vec![id.clone()], stars));
         self.rated(&id, stars);
         self.plugins.send(needle_core::plugins::PluginEvent::Rated {
             track_id: id,
             stars,
         });
+        Ok(())
+    }
+
+    /// One selection is one database transaction and one pass over the player's queue.
+    pub fn rate_batch(&self, mut ids: Vec<String>, stars: u8) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let known = self.library.known_ids(&ids)?;
+        if ids.iter().any(|id| !known.contains(id)) {
+            let state = self.player.state();
+            let mut videos = std::collections::HashMap::new();
+            for item in state.current.iter().chain(state.queue.iter()) {
+                videos.entry(item.track.id.as_str()).or_insert(&item.track);
+            }
+            for id in &mut ids {
+                if !known.contains(id)
+                    && let Some(track) = videos.get(id.as_str())
+                    && let Some(heart) = needle_core::video::heart_id(&self.library, track)
+                {
+                    *id = heart;
+                }
+            }
+        }
+        let stars = stars.min(5) as i64;
+        self.library.rate_many(&ids, stars)?;
+        self.player.send(Command::Rated(ids.clone(), stars));
+        for id in ids {
+            self.rated(&id, stars);
+            self.plugins.send(needle_core::plugins::PluginEvent::Rated {
+                track_id: id,
+                stars,
+            });
+        }
         Ok(())
     }
 
@@ -656,7 +690,7 @@ impl Needle {
                     let items = std::iter::once(track)
                         .chain(songs)
                         .map(|track| QueueItem {
-                            track,
+                            track: track.into(),
                             reason: "Radio".into(),
                         })
                         .collect();
@@ -686,7 +720,7 @@ impl Needle {
                 let items = songs
                     .into_iter()
                     .map(|track| QueueItem {
-                        track,
+                        track: track.into(),
                         reason: "Radio".into(),
                     })
                     .collect();
@@ -777,7 +811,8 @@ impl Needle {
                     .chain(state.queue.iter())
                     .find(|i| i.track.id == id)?
                     .track
-                    .clone();
+                    .clone()
+                    .into_track();
                 if needle_core::video::is_video(&item) {
                     needle_core::video::other_version(&item)
                 } else {

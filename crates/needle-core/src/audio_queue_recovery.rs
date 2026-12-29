@@ -163,10 +163,10 @@ impl Worker {
             Command::SetShuffle(on) if *on != self.queue.shuffle => {}
             Command::Repeat(mode) if *mode != self.queue.repeat => {}
             Command::Enqueue(items) | Command::PlayNext(items) if !items.is_empty() => {}
-            Command::Rated(id, stars) => {
+            Command::Rated(ids, stars) => {
                 let mut recovery = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(saved) = &mut recovery.saved {
-                    saved.queue.rate(id, *stars);
+                    saved.queue.rate(ids, *stars);
                 }
                 return;
             }

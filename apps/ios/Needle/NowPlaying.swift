@@ -1918,14 +1918,14 @@ struct UpNextSheet: View {
     let addSongs: () -> Void
 
     var body: some View {
-        let songs = store.upNext
-        let seconds = songs.reduce(0) { $0 + $1.duration }
         VStack(alignment: .leading, spacing: 0) {
             Text("Up next").font(.needle(.title2).bold()).padding(.top, 24)
-            // Video items count as videos: "3 songs · 2 videos · 12 minutes".
-            let videos = songs.filter(\.isVideo).count, tunes = songs.count - videos
-            let counted = [tunes > 0 ? count(tunes, "song") : nil, videos > 0 ? count(videos, "video") : nil].compactMap { $0 }.joined(separator: " · ")
-            Text(songs.isEmpty ? "Nothing yet" : "\(counted) · \(Int((seconds / 60).rounded())) minutes")
+            let totals = store.queueTotals
+            let videos = Int(totals?.videos ?? 0)
+            let tunes = Int(totals?.count ?? 0) - videos
+            let counted = [tunes > 0 ? count(tunes, "song") : nil, videos > 0 ? count(videos, "video") : nil].compactMap { $0 }.joined(separator: " \u{b7} ")
+            Text(totals.map { "\(counted) \u{b7} \(Int(($0.seconds / 60).rounded())) minutes" }
+                ?? (store.queueRows.isEmpty ? "Nothing yet" : count(store.queueRows.count, "item")))
                 .font(.needle(.subheadline)).foregroundStyle(.white.opacity(0.66)).padding(.top, 2)
             UpNextActions(addSongs: addSongs).padding(.top, 14).padding(.bottom, 6)
             QueuePane(onPane: true, titled: false)

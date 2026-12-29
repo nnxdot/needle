@@ -514,7 +514,7 @@ impl AppView {
                 (art - 64.).max(100.),
                 area_w,
                 angle,
-                current.as_ref().map(|c| &c.track),
+                current.as_ref().map(|c| &*c.track),
                 cx,
             );
             div()
@@ -556,7 +556,7 @@ impl AppView {
                 art,
                 area_w,
                 angle,
-                current.as_ref().map(|c| &c.track),
+                current.as_ref().map(|c| &*c.track),
                 cx,
             )
         } else {
@@ -583,7 +583,7 @@ impl AppView {
                             .as_deref()
                             .and_then(|path| super::widgets::moving_cover("big-cover", path, art))
                             .unwrap_or_else(|| {
-                                artwork(current.as_ref().map(|i| &i.track), art, cx)
+                                artwork(current.as_ref().map(|i| &*i.track), art, cx)
                             }),
                     ),
                 )

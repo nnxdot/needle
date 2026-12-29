@@ -389,7 +389,7 @@ impl AppView {
                 None,
                 |this, _, _| {
                     if let Some(item) = this.playback.current.clone() {
-                        this.start_radio(item.track);
+                        this.start_radio(item.track.into_track());
                     }
                 },
             ),
@@ -493,7 +493,7 @@ impl AppView {
                 },
             ),
         ]);
-        if let Some(current) = self.playback.current.as_ref().map(|c| c.track.clone()) {
+        if let Some(current) = self.playback.current.as_ref().map(|c| (*c.track).clone()) {
             let (album, artist, stems) = (
                 self.album_target(&current),
                 self.artist_target(&current),

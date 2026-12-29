@@ -723,7 +723,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     // The heart goes back; the core's line says why ("<source> did not take the like.").
                     .onFailure { favorite = was; showMessage(if (likesOn != null) it.message ?: "${likesOn.name} did not take the like." else "Could not change favorites: ${it.message}") }
                 hearting = false
-                NeedleApp.instance.libraryChanged()
+                NeedleApp.instance.ratingChanged(song)
             }
         }
     }

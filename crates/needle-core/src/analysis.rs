@@ -2,7 +2,11 @@ use crate::{database::Library, model::Track};
 use anyhow::{Context, Result, bail};
 use rodio::Source;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Loudness {
@@ -14,10 +18,52 @@ pub struct Loudness {
 /// ReplayGain reference level used for track and album gain.
 pub const TARGET_LUFS: f64 = -18.0;
 
-fn meter(path: &Path) -> Result<ebur128::EbuR128> {
-    meter_of(crate::audio_file::decode(path)?)
+/// Does `work` for every item, one thread for each core, and gives the answers in the items' order.
+fn in_parallel<Item: Sync, Answer: Send>(
+    items: &[Item],
+    work: impl Fn(&Item) -> Result<Answer> + Sync,
+) -> Result<Vec<Answer>> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get())
+        .min(items.len());
+    let next = AtomicUsize::new(0);
+    let mut answers: Vec<(usize, Result<Answer>)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = vec![];
+                    loop {
+                        let place = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(place) else {
+                            return done;
+                        };
+                        let answer = work(item);
+                        // One that fails fails them all, so no other is begun.
+                        if answer.is_err() {
+                            next.store(items.len(), Ordering::Relaxed);
+                        }
+                        done.push((place, answer));
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    answers.sort_by_key(|(place, _)| *place);
+    answers.into_iter().map(|(_, answer)| answer).collect()
 }
-fn meter_of(decoder: impl rodio::Source) -> Result<ebur128::EbuR128> {
+
+fn meter(path: &Path) -> Result<ebur128::EbuR128> {
+    meter_of(crate::audio_file::decode(path)?, |_| {})
+}
+fn meter_of(decoder: impl rodio::Source, mut observe: impl FnMut(f32)) -> Result<ebur128::EbuR128> {
     let channels = decoder.channels() as u32;
     let rate = decoder.sample_rate();
     let mut meter =
@@ -25,6 +71,7 @@ fn meter_of(decoder: impl rodio::Source) -> Result<ebur128::EbuR128> {
     let chunk_size = 4096 * channels as usize;
     let mut chunk = Vec::with_capacity(chunk_size);
     for sample in decoder {
+        observe(sample);
         chunk.push(sample);
         if chunk.len() == chunk_size {
             meter.add_frames_f32(&chunk)?;
@@ -36,6 +83,22 @@ fn meter_of(decoder: impl rodio::Source) -> Result<ebur128::EbuR128> {
         meter.add_frames_f32(&chunk)?;
     }
     Ok(meter)
+}
+
+/// Only a full local decode can also serve as the identity of the backing file.
+fn meter_and_identity(track: &Track) -> Result<(ebur128::EbuR128, Option<String>)> {
+    if track.cue.is_some() || track.is_streamed() {
+        return Ok((
+            meter_of(crate::audio_file::decode_track(track)?, |_| {})?,
+            None,
+        ));
+    }
+    let source = crate::audio_file::decode(Path::new(track.audio_path()))?;
+    let rate = source.sample_rate();
+    let channels = source.channels();
+    let mut digest = crate::scan::AudioDigest::new();
+    let meter = meter_of(source, |sample| digest.push(sample))?;
+    Ok((meter, Some(digest.finish(rate, channels)?)))
 }
 fn peak(meter: &ebur128::EbuR128, channels: u32) -> Result<f64> {
     let mut peak = 0f64;
@@ -60,11 +123,14 @@ pub fn loudness(path: &Path) -> Result<Loudness> {
 }
 pub fn scan_loudness(library: &Library, id: &str) -> Result<Loudness> {
     let mut track = library.track(id)?.context("Track not found")?;
-    let meter = meter_of(crate::audio_file::decode_track(&track)?)?;
+    let (meter, identity) = meter_and_identity(&track)?;
     let result = summarize(meter.loudness_global()?, peak(&meter, meter.channels())?)?;
     track.replay_gain = Some(result.replay_gain_db);
     track.replay_peak = Some(result.true_peak);
-    track.analysis_audio_hash = Some(crate::scan::audio_identity(Path::new(track.audio_path()))?);
+    track.analysis_audio_hash = Some(match identity {
+        Some(identity) => identity,
+        None => crate::scan::audio_identity(Path::new(track.audio_path()))?,
+    });
     library.upsert(&track)?;
     Ok(result)
 }
@@ -106,14 +172,27 @@ fn measure_album(paths: &[&Path]) -> Result<(Loudness, Vec<Option<Loudness>>)> {
     }
     combine(meters)
 }
-fn measure_album_tracks(tracks: &[Track]) -> Result<(Loudness, Vec<Option<Loudness>>)> {
-    let mut meters = vec![];
-    for track in tracks {
-        let source = crate::audio_file::decode_track(track)
-            .with_context(|| format!("Cannot measure {}", track.title))?;
-        meters.push(meter_of(source)?);
+fn measure_album_tracks(tracks: &mut [Track]) -> Result<(Loudness, Vec<Option<Loudness>>)> {
+    let measurements = in_parallel(tracks, |track| {
+        meter_and_identity(track).with_context(|| format!("Cannot measure {}", track.title))
+    })?;
+    let (meters, identities): (Vec<_>, Vec<_>) = measurements.into_iter().unzip();
+    let result = combine(meters)?;
+    // CUE tracks have segment loudness, but share one full-file identity.
+    let mut files: Vec<_> = tracks
+        .iter()
+        .zip(&identities)
+        .filter(|(_, identity)| identity.is_none())
+        .map(|(track, _)| track.audio_path().to_owned())
+        .collect();
+    files.sort();
+    files.dedup();
+    let hashes = in_parallel(&files, |file| crate::scan::audio_identity(Path::new(file)))?;
+    let shared: HashMap<_, _> = files.into_iter().zip(hashes).collect();
+    for (track, identity) in tracks.iter_mut().zip(identities) {
+        track.analysis_audio_hash = identity.or_else(|| shared.get(track.audio_path()).cloned());
     }
-    combine(meters)
+    Ok(result)
 }
 fn combine(meters: Vec<ebur128::EbuR128>) -> Result<(Loudness, Vec<Option<Loudness>>)> {
     let mut tracks = vec![];
@@ -135,8 +214,12 @@ pub fn scan_album_loudness(library: &Library, track_id: &str) -> Result<AlbumLou
     let key = album_key(&track).context("Track has no album title")?;
     let ids: Vec<String> = {
         let db = library.connection()?;
+        // The index on album names finds the name itself, and names with spaces after or before it.
         let mut statement = db.prepare(
             "SELECT id FROM tracks WHERE trim(album) = ?1 COLLATE NOCASE AND missing = 0
+             AND (album COLLATE NOCASE = ?1
+               OR (album COLLATE NOCASE >= ?1 || ' ' AND album COLLATE NOCASE < ?1 || '!')
+               OR (album COLLATE NOCASE >= ' ' AND album COLLATE NOCASE < '!'))
              ORDER BY disc, track_number, path",
         )?;
         statement
@@ -151,7 +234,7 @@ pub fn scan_album_loudness(library: &Library, track_id: &str) -> Result<AlbumLou
     if tracks.is_empty() {
         bail!("No playable tracks found for this album")
     }
-    let (album, measured) = measure_album_tracks(&tracks)?;
+    let (album, measured) = measure_album_tracks(&mut tracks)?;
     let mut result = AlbumLoudness {
         album: track.album.clone(),
         album_artist: match track.album_artist.as_str() {
@@ -164,8 +247,6 @@ pub fn scan_album_loudness(library: &Library, track_id: &str) -> Result<AlbumLou
         tracks: vec![],
     };
     for (track, loudness) in tracks.iter_mut().zip(measured) {
-        track.analysis_audio_hash =
-            Some(crate::scan::audio_identity(Path::new(track.audio_path()))?);
         track.album_replay_gain = Some(album.replay_gain_db);
         track.album_peak = Some(album.true_peak);
         if let Some(loudness) = &loudness {
@@ -347,6 +428,155 @@ mod tests {
         assert!(!fp.encoded.is_empty());
         assert!(fp.raw.len() > 32);
     }
+
+    #[test]
+    fn replaygain_uses_every_sample_for_identity_and_only_the_cue_span_for_gain() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("db")).unwrap();
+        let path = dir.path().join("album.wav");
+        sine(&path, 44100, 5, 0.1);
+        let bytes: Vec<_> = crate::audio_file::decode(&path)
+            .unwrap()
+            .flat_map(|sample| sample.to_bits().to_le_bytes())
+            .collect();
+        let expected = format!("pcm1:44100:1:220500:{}", blake3::hash(&bytes));
+        let mut track = Track {
+            id: "full".into(),
+            path: path.to_string_lossy().into(),
+            ..Default::default()
+        };
+        library.upsert(&track).unwrap();
+        let reference = loudness(&path).unwrap();
+        let measured = scan_loudness(&library, "full").unwrap();
+        assert_eq!(measured.true_peak, reference.true_peak);
+        assert_eq!(measured.integrated_lufs, reference.integrated_lufs);
+        assert_eq!(
+            library
+                .track("full")
+                .unwrap()
+                .unwrap()
+                .analysis_audio_hash
+                .as_ref(),
+            Some(&expected)
+        );
+        for (id, start, end) in [("first", 0., 2.), ("second", 2., 5.)] {
+            track.id = id.into();
+            track.album = "Album".into();
+            track.path = format!("{}#{id}", path.display());
+            track.cue = Some(crate::model::CueSpan {
+                audio: path.to_string_lossy().into(),
+                start,
+                end: Some(end),
+            });
+            library.upsert(&track).unwrap();
+        }
+        let segment = meter_of(crate::audio_file::decode_track(&track).unwrap(), |_| {}).unwrap();
+        let measured = scan_loudness(&library, "second").unwrap();
+        assert_eq!(measured.integrated_lufs, segment.loudness_global().unwrap());
+        assert_eq!(measured.true_peak, peak(&segment, 1).unwrap());
+        scan_album_loudness(&library, "first").unwrap();
+        for id in ["first", "second"] {
+            assert_eq!(
+                library
+                    .track(id)
+                    .unwrap()
+                    .unwrap()
+                    .analysis_audio_hash
+                    .as_ref(),
+                Some(&expected)
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    fn process_cpu() -> std::time::Duration {
+        use windows_sys::Win32::{
+            Foundation::FILETIME,
+            System::Threading::{GetCurrentProcess, GetProcessTimes},
+        };
+        let ticks = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+        let mut created = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut exited, mut kernel, mut user) = (created, created, created);
+        // SAFETY: this process's pseudo-handle and four distinct writable FILETIMEs.
+        let ok = unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        assert_ne!(ok, 0);
+        std::time::Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+    }
+
+    #[cfg(unix)]
+    fn process_cpu() -> std::time::Duration {
+        let mut time = std::mem::MaybeUninit::uninit();
+        // SAFETY: clock_gettime initializes this timespec on success.
+        unsafe {
+            assert_eq!(
+                libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, time.as_mut_ptr()),
+                0
+            );
+            let time = time.assume_init();
+            std::time::Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+        }
+    }
+
+    #[test]
+    #[cfg(any(windows, unix))]
+    #[ignore = "timing probe, run alone with --ignored --nocapture --test-threads=1"]
+    fn replaygain_cpu_and_elapsed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sine.wav");
+        sine(&path, 48000, 60, 0.1);
+        let track = Track {
+            path: path.to_string_lossy().into(),
+            ..Default::default()
+        };
+        let measure = |single: bool| {
+            let (meter, identity) = if single {
+                let (meter, identity) = meter_and_identity(&track).unwrap();
+                (meter, identity.unwrap())
+            } else {
+                std::thread::scope(|scope| {
+                    let hash = scope.spawn(|| crate::scan::audio_identity(&path).unwrap());
+                    let meter =
+                        meter_of(crate::audio_file::decode_track(&track).unwrap(), |_| {}).unwrap();
+                    (meter, hash.join().unwrap())
+                })
+            };
+            (
+                meter.loudness_global().unwrap(),
+                peak(&meter, meter.channels()).unwrap(),
+                identity,
+            )
+        };
+        let reference = measure(false);
+        assert_eq!(measure(true), reference);
+        for single in [false, true] {
+            let cpu = process_cpu();
+            let start = std::time::Instant::now();
+            for _ in 0..5 {
+                assert_eq!(measure(single), reference);
+            }
+            let wall = start.elapsed();
+            let cpu = process_cpu() - cpu;
+            eprintln!(
+                "ReplayGain 60s mono WAV single_pass={single} mean elapsed={:?} cpu={:?} LUFS={} peak={} identity={}",
+                wall / 5,
+                cpu / 5,
+                reference.0,
+                reference.1,
+                reference.2
+            );
+        }
+    }
     #[test]
     fn album_loudness_combines_tracks_as_one_programme() {
         let dir = tempfile::tempdir().unwrap();
@@ -403,6 +633,10 @@ mod tests {
             assert_eq!(track.album_replay_gain, Some(result.replay_gain_db));
             assert_eq!(track.album_peak, Some(result.true_peak));
             assert!(track.replay_gain.is_some());
+            assert_eq!(
+                track.analysis_audio_hash,
+                Some(crate::scan::audio_identity(Path::new(track.audio_path())).unwrap())
+            );
         }
         let other = library.track("other").unwrap().unwrap();
         assert!(other.album_replay_gain.is_none());

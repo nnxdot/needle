@@ -206,9 +206,13 @@ struct Wsola {
     hop: usize,
     /// How far a piece may move to fit, either way.
     search: usize,
+    /// The steps of the first look for a place, in frames: longer at a high sample rate.
+    coarse: usize,
     window: Vec<f32>,
     /// The song's frames being looked at (interleaved), from frame `start` of the song.
     input: Vec<f32>,
+    /// The mono sum of each of those frames, then silence past the song's end.
+    mono: Vec<f32>,
     start: usize,
     /// Where the next piece would sit in the song, before it moves to fit.
     nominal: f64,
@@ -236,8 +240,10 @@ impl Wsola {
             size,
             hop,
             search,
+            coarse: ((rate as usize + 24_000) / 48_000).max(1) * 4,
             window,
             input: Vec::new(),
+            mono: Vec::new(),
             start: at,
             nominal: at as f64,
             previous: None,
@@ -251,28 +257,21 @@ impl Wsola {
         self.input.len() / self.channels
     }
 
-    /// The mono sum of frame `at` (a song frame), or silence past what is held.
-    fn mono(&self, at: usize) -> f32 {
-        let Some(i) = at.checked_sub(self.start) else {
-            return 0.;
-        };
-        let base = i * self.channels;
-        if base + self.channels > self.input.len() {
-            return 0.;
-        }
-        self.input[base..base + self.channels].iter().sum()
-    }
-
     /// How well the piece from `candidate` follows on from `target`: their likeness over the
     /// overlap, against the candidate's own loudness. Every `step`th frame is compared.
     fn fit(&self, candidate: usize, target: usize, step: usize) -> f32 {
+        let overlap = |at: usize| {
+            self.mono
+                .get(at.checked_sub(self.start)?..)?
+                .get(..self.hop)
+        };
+        let (Some(candidate), Some(target)) = (overlap(candidate), overlap(target)) else {
+            return f32::MIN;
+        };
         let (mut dot, mut energy) = (0f32, 1e-9f32);
-        let mut i = 0;
-        while i < self.hop {
-            let c = self.mono(candidate + i);
-            dot += c * self.mono(target + i);
+        for (c, t) in candidate.iter().zip(target).step_by(step) {
+            dot += c * t;
             energy += c * c;
-            i += step;
         }
         dot / energy.sqrt()
     }
@@ -285,25 +284,24 @@ impl Wsola {
         let target = previous + self.hop;
         let low = nominal.saturating_sub(self.search).max(self.start);
         let high = nominal + self.search;
-        // A rough look at every fourth place, then a close one around the best.
-        let mut best = (f32::MIN, nominal.max(low));
-        let mut at = low;
-        while at <= high {
-            let fit = self.fit(at, target, 4);
-            if fit > best.0 {
-                best = (fit, at);
+        // A rough look at places a step apart, then closer ones around the best of them.
+        let (mut from, mut to, mut step) = (low, high, self.coarse);
+        let mut place = nominal.max(low);
+        loop {
+            let mut best = f32::MIN;
+            for at in (from..=to).step_by(step) {
+                let fit = self.fit(at, target, step);
+                if fit > best {
+                    (best, place) = (fit, at);
+                }
             }
-            at += 4;
-        }
-        let rough = best.1;
-        let mut best = (f32::MIN, rough);
-        for at in rough.saturating_sub(4).max(low)..=(rough + 4).min(high) {
-            let fit = self.fit(at, target, 1);
-            if fit > best.0 {
-                best = (fit, at);
+            if step == 1 {
+                return place;
             }
+            from = place.saturating_sub(step).max(low);
+            to = (place + step).min(high);
+            step = (step / 4).max(1);
         }
-        best.1
     }
 
     /// Lay the next piece, moving through the song `factor` times as fast as the pieces are
@@ -319,9 +317,16 @@ impl Wsola {
         let nominal = self.nominal.round() as usize;
         let need = nominal + self.search + self.size + 4;
         while !self.ended && self.start + self.held() < need {
+            let new = self.input.len();
             if !pull(&mut self.input) {
                 self.ended = true;
             }
+            let frames = self.input[new..].chunks_exact(channels);
+            self.mono
+                .extend(frames.map(|frame| frame.iter().sum::<f32>()));
+        }
+        if self.ended && self.start + self.mono.len() < need {
+            self.mono.resize(need - self.start, 0.);
         }
         if self.ended && nominal >= self.start + self.held() {
             // The song is over: hand over what is still being laid, once.
@@ -372,6 +377,7 @@ impl Wsola {
         if keep_from > self.start + self.size * 4 {
             let drop = (keep_from - self.start).min(self.held());
             self.input.drain(..drop * channels);
+            self.mono.drain(..drop);
             self.start += drop;
         }
         true
@@ -803,6 +809,24 @@ mod tests {
         assert!((f - 440.).abs() < 6., "{f} Hz");
         // The song's own time reached its end.
         assert!((control.position("song").unwrap() - 3.).abs() < 0.08);
+    }
+
+    #[test]
+    fn a_high_sample_rate_keeps_the_note_too() {
+        // The place of a piece is looked for in coarser steps there.
+        for rate in [96_000, 192_000, 384_000] {
+            let tempo = Tempo {
+                speed: 1.5,
+                ..Default::default()
+            };
+            let source = SamplesBuffer::new(2, rate, tone(440., rate, 3.));
+            let out: Vec<f32> = Stretched::new(source, TempoControl::new(tempo), "song").collect();
+            let edge = rate as usize / 5;
+            let seconds = out.len() as f32 / 2. / rate as f32;
+            assert!((seconds - 2.).abs() < 0.08, "{seconds} s at {rate} Hz");
+            let f = frequency(&out[edge * 2..out.len() - edge * 2], rate);
+            assert!((f - 440.).abs() < 6., "{f} Hz at {rate} Hz");
+        }
     }
 
     #[test]

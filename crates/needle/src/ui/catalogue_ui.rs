@@ -14,7 +14,7 @@ use needle_core::{
         self, AlbumPage, ArtistPage, CatalogueAlbum, CatalogueArtist, CataloguePlaylist,
         CatalogueSong, CatalogueVideo, HomePage, Kind, PlaylistPage, Seed, SourceResults,
     },
-    model::Track,
+    model::{SharedTrack, Track},
 };
 use std::sync::Arc;
 use std::{
@@ -158,7 +158,7 @@ pub enum Msg {
     /// the library's rows (by their lower-case title).
     AlbumRest(Page, Vec<CatalogueSong>, Vec<(String, i64, i64)>),
     /// The source index was read again.
-    Sources(Box<super::marks::SourceIndex>),
+    Sources(Box<super::marks::SourceIndex>, u64),
     /// A tile's play button: its songs, and why they play.
     Play(Result<Vec<CatalogueSong>, String>, String),
     /// A source playlist to play from its tile: all its rows (songs and videos), in order.
@@ -193,6 +193,7 @@ pub struct CatState {
     /// Where each library album and artist is from (for their tiles' marks).
     pub sources: std::rc::Rc<super::marks::SourceIndex>,
     pub sources_read: Option<std::time::Instant>,
+    pub sources_revision: Option<u64>,
     /// The rest of the open library artist from each source (part 10).
     pub more: Option<(String, Vec<catalogue::ArtistPage>)>,
     /// The songs of the open library album that are not in the library yet.
@@ -483,7 +484,7 @@ pub fn cover_path(url: &str) -> Option<String> {
 /// year takes the album's year (the one most of its rows give); a source row with no format
 /// takes the format another row of the same source gives. Only the page's rows change, not
 /// the library.
-fn even_album_rows(tracks: &mut [Track], places: &[(String, i64, i64)]) {
+fn even_album_rows(tracks: &mut [SharedTrack], places: &[(String, i64, i64)]) {
     for track in tracks.iter_mut() {
         let title = track.title.trim().to_lowercase();
         if let Some((_, number, disc)) = places.iter().find(|(t, _, _)| *t == title) {
@@ -501,7 +502,7 @@ fn even_album_rows(tracks: &mut [Track], places: &[(String, i64, i64)]) {
         .into_iter()
         .max_by_key(|(y, n)| (*n, *y))
         .map(|(y, _)| y);
-    let formats: Vec<(String, Track)> = tracks
+    let formats: Vec<(String, SharedTrack)> = tracks
         .iter()
         .filter(|t| !t.format.is_empty())
         .filter_map(|t| Some((t.source()?.0.to_string(), t.clone())))
@@ -561,11 +562,12 @@ pub enum HomeLine {
 
 /// A source's songs that are not out yet (`playable` false), by their track id: greyed, a
 /// press does not start them, Play and Shuffle leave them out.
-static NOT_OUT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static NOT_OUT: std::sync::LazyLock<Mutex<Arc<HashSet<String>>>> =
+    std::sync::LazyLock::new(Default::default);
 
 fn remember_playable(track_id: &str, playable: bool) {
     let mut all = NOT_OUT.lock().unwrap_or_else(|e| e.into_inner());
-    let set = all.get_or_insert_with(Default::default);
+    let set = Arc::make_mut(&mut all);
     if playable {
         set.remove(track_id);
     } else {
@@ -578,8 +580,12 @@ pub fn not_out(track_id: &str) -> bool {
     NOT_OUT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .is_some_and(|set| set.contains(track_id))
+        .contains(track_id)
+}
+
+/// One view of release status for an entire queue, without locking for every song.
+pub(super) fn unreleased_ids() -> Arc<HashSet<String>> {
+    NOT_OUT.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// A source's songs that can play, in their order; a press on one not out yet starts none.
@@ -859,7 +865,7 @@ impl AppView {
                             super::video_ui::remember_pictures(&p.videos);
                         }
                         self.cat.opened_error = None;
-                        self.tracks = opened.tracks();
+                        self.tracks = opened.tracks().into_iter().map(SharedTrack::from).collect();
                         self.tracks_changed();
                         self.matched_total = self.tracks.len();
                         if let Opened::Artist(artist) = &*opened {
@@ -991,7 +997,8 @@ impl AppView {
                     self.cat.arrived = Some((page.clone(), std::time::Instant::now()));
                 }
                 if page == self.page && !rest.is_empty() {
-                    self.tracks.extend(rest.iter().map(track_of));
+                    self.tracks
+                        .extend(rest.iter().map(track_of).map(SharedTrack::from));
                     even_album_rows(&mut self.tracks, &places);
                     // In their place in the track order.
                     self.tracks.sort_by_key(|t| (t.disc.max(1), t.track_number));
@@ -1000,7 +1007,10 @@ impl AppView {
                     self.cat.album_rest = Some((page, rest));
                 }
             }
-            Msg::Sources(index) => self.cat.sources = std::rc::Rc::new(*index),
+            Msg::Sources(index, revision) => {
+                self.cat.sources = std::rc::Rc::new(*index);
+                self.cat.sources_revision = Some(revision);
+            }
             Msg::Redraw(after) => {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(after).await;
@@ -1016,7 +1026,7 @@ impl AppView {
                         playlist_tracks(&page)
                             .into_iter()
                             .map(|track| needle_core::audio::QueueItem {
-                                track,
+                                track: track.into(),
                                 reason: reason.clone(),
                             })
                             .collect()
@@ -1077,7 +1087,7 @@ impl AppView {
         let items: Vec<QueueItem> = songs
             .iter()
             .map(|song| QueueItem {
-                track: track_of(song),
+                track: track_of(song).into(),
                 reason: reason.to_string(),
             })
             .collect();
@@ -1151,7 +1161,7 @@ impl AppView {
     pub(super) fn catalogue_menu(
         &self,
         index: usize,
-        selected: &[Track],
+        selected: &[SharedTrack],
     ) -> Vec<super::menus::Entry> {
         use super::menus::Entry;
         let ids: Vec<String> = selected.iter().map(|t| t.id.clone()).collect();
@@ -1162,11 +1172,11 @@ impl AppView {
                 this.play_view(index, false, cx)
             }),
             Entry::item("next", "Play next", Some("Shift+Enter"), |this, _, _| {
-                let selected = this.selected_tracks();
+                let selected = this.selected_shared();
                 this.play_next(selected);
             }),
             Entry::item("queue", "Add to queue", Some("Ctrl+Enter"), |this, _, _| {
-                let selected = this.selected_tracks();
+                let selected = this.selected_shared();
                 this.enqueue(selected);
             }),
             Entry::Separator,
@@ -1231,7 +1241,11 @@ impl AppView {
             .map(group_of)
             .collect();
         // The list the keys and Play work on: the songs that can play.
-        self.tracks = top.into_iter().filter(|t| !not_out(&t.id)).collect();
+        self.tracks = top
+            .into_iter()
+            .filter(|t| !not_out(&t.id))
+            .map(SharedTrack::from)
+            .collect();
         self.tracks_changed();
         self.matched_total = self.tracks.len();
     }
@@ -1558,7 +1572,7 @@ impl AppView {
             .sender
             .send(Event::Catalogue(Msg::Redraw(super::SKELETON_AFTER)));
         let _ = self.sender.send(Event::Catalogue(Msg::Redraw(HOLD)));
-        let own = Own::of(&self.tracks);
+        let own = Own::of(self.tracks.iter().map(|t| &**t));
         let (host, sender, page) = (self.plugins.clone(), self.sender.clone(), self.page.clone());
         std::thread::spawn(move || {
             // Always an answer (empty when the source has none, or failed): the hold ends.
@@ -1925,7 +1939,7 @@ impl AppView {
             return;
         };
         // A new load: what an earlier page still sends is not this page's.
-        self.generation += 1;
+        self.next_generation();
         // Its answer is here already (back to it, or opened again): its rows and albums again
         // (opening a page clears them).
         if let Some((_, opened)) = self
@@ -1934,7 +1948,7 @@ impl AppView {
             .clone()
             .filter(|(page, _)| *page == self.page)
         {
-            self.tracks = opened.tracks();
+            self.tracks = opened.tracks().into_iter().map(SharedTrack::from).collect();
             self.tracks_changed();
             self.matched_total = self.tracks.len();
             if let Opened::Artist(artist) = &opened {
@@ -3020,18 +3034,18 @@ struct Own {
 }
 
 impl Own {
-    fn of(tracks: &[Track]) -> Self {
-        Self {
-            ids: tracks.iter().map(|t| t.id.clone()).collect(),
-            titles: tracks
-                .iter()
-                .map(|t| t.title.trim().to_lowercase())
-                .collect(),
-            albums: tracks
-                .iter()
-                .map(|t| t.album.trim().to_lowercase())
-                .collect(),
+    fn of<'a>(tracks: impl IntoIterator<Item = &'a Track>) -> Self {
+        let mut own = Self {
+            ids: HashSet::new(),
+            titles: HashSet::new(),
+            albums: HashSet::new(),
+        };
+        for track in tracks {
+            own.ids.insert(track.id.clone());
+            own.titles.insert(track.title.trim().to_lowercase());
+            own.albums.insert(track.album.trim().to_lowercase());
         }
+        own
     }
     fn has_song(&self, song: &CatalogueSong) -> bool {
         self.ids.contains(&catalogue::song_track(song).id)

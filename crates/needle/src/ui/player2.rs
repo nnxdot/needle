@@ -198,7 +198,7 @@ impl AppView {
     /// One of the player's buttons by its settings name.
     fn player_button(&self, name: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = pal(cx);
-        let current = self.playback.current.as_ref().map(|i| i.track.clone());
+        let current = self.playback.current.as_ref().map(|i| (*i.track).clone());
         let element = match name {
             "shuffle" => self
                 .shuffle_button("shuffle", cx)
@@ -288,7 +288,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let p = pal(cx);
-        let current = self.playback.current.as_ref().map(|i| i.track.clone());
+        let current = self.playback.current.as_ref().map(|i| (*i.track).clone());
         let (path, path_detail, exclusive) = self.signal_path(cx);
         let source_mark = self.playing_mark(cx);
         let level = current.as_ref().and_then(super::badge::level);
@@ -338,7 +338,7 @@ impl AppView {
     /// quality badge (the source's mark in it). Narrow: no badge; tiny: no times.
     fn player_screen(&self, narrow: bool, tiny: bool, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
-        let current = self.playback.current.as_ref().map(|i| i.track.clone());
+        let current = self.playback.current.as_ref().map(|i| (*i.track).clone());
         let badge = (!narrow)
             .then(|| self.quality_pill_high("signal-path", SEEK_ROW, cx))
             .flatten();

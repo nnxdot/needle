@@ -917,11 +917,7 @@ impl Run<'_> {
                     None => {
                         Library::upsert_on(&tx, &track)?;
                         if !song.cover.is_empty() {
-                            let key = if song.cover_id.is_empty() {
-                                song.cover.clone()
-                            } else {
-                                song.cover_id.clone()
-                            };
+                            let key = song.cover_key(plugin);
                             self.report
                                 .covers
                                 .push((track.id.clone(), song.cover.clone(), key));
@@ -1352,30 +1348,33 @@ fn refuse_by_rights(
 ) -> Result<Option<String>> {
     use crate::catalogue::Change;
     let before = &stored.track_ids;
-    let mut left: Vec<&String> = before.iter().collect();
+    if name != stored.name && !rights.rename {
+        return Ok(Some(rights_refusal(
+            &link.plugin,
+            &stored.name,
+            Change::RenamePlaylist,
+        )));
+    }
+    if before == songs {
+        return Ok(None);
+    }
+    let mut left = HashMap::<&str, usize>::with_capacity(before.len());
+    for song in before {
+        *left.entry(song).or_default() += 1;
+    }
     let mut added: Vec<String> = vec![];
     for song in songs {
-        match left.iter().position(|s| *s == song) {
-            Some(at) => {
-                left.remove(at);
-            }
-            None => added.push(song.clone()),
+        match left.get_mut(song.as_str()) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => added.push(song.clone()),
         }
     }
-    let removed = !left.is_empty();
-    // The songs that stay, in their new order and in their old one.
-    let kept_now: Vec<&String> = songs.iter().filter(|s| !added.contains(s)).collect();
-    let kept_before: Vec<&String> = before.iter().filter(|s| songs.contains(s)).collect();
-    let moved = kept_now != kept_before
-        || songs
-            .iter()
-            .skip_while(|s| !added.contains(s))
-            .any(|s| !added.contains(s));
-    let change = if name != stored.name && !rights.rename {
-        Some(Change::RenamePlaylist)
-    } else if removed && !rights.remove {
+    // Without reorder permission the retained occurrences must form a prefix
+    // in the old order. This allows deleting either copy of a repeated song.
+    let retained = &songs[..songs.len() - added.len()];
+    let change = if !rights.remove && left.values().any(|&count| count > 0) {
         Some(Change::RemoveFromPlaylist)
-    } else if moved && !rights.reorder {
+    } else if !rights.reorder && !in_order_within(retained, before) {
         Some(Change::ReorderPlaylist)
     } else {
         None
@@ -1668,6 +1667,69 @@ mod tests {
 
     fn ids(plugin: &str, songs: &[&str]) -> Vec<String> {
         songs.iter().map(|s| sources::track_id(plugin, s)).collect()
+    }
+
+    #[test]
+    fn explicit_rights_count_occurrences_and_preserve_retained_order() {
+        use crate::model::PlaylistRights;
+        let (_dir, library) = library();
+        let plugin = "one";
+        for id in ["a", "b", "c"] {
+            library
+                .upsert(&sources::to_track(plugin, &song(id), 1))
+                .unwrap();
+        }
+        let foreign = sources::to_track("another", &song("a"), 1);
+        library.upsert(&foreign).unwrap();
+        let db = library.connection().unwrap();
+        let stored = Playlist {
+            name: "Mix".into(),
+            track_ids: ids(plugin, &["a", "b", "a"]),
+            ..Default::default()
+        };
+        let link = ServerPlaylist {
+            plugin: plugin.into(),
+            ..Default::default()
+        };
+        let denied = |rights, name, songs: &[String]| {
+            refuse_by_rights(&db, &stored, &link, rights, name, songs)
+                .unwrap()
+                .is_some()
+        };
+        let none = PlaylistRights::default();
+        let add = PlaylistRights { add: true, ..none };
+        let remove = PlaylistRights {
+            remove: true,
+            ..none
+        };
+        let reorder = PlaylistRights {
+            reorder: true,
+            ..none
+        };
+        assert!(!denied(none, "Mix", &stored.track_ids));
+        assert!(denied(none, "Rename", &stored.track_ids));
+        assert!(!denied(
+            PlaylistRights {
+                rename: true,
+                ..none
+            },
+            "Rename",
+            &stored.track_ids
+        ));
+        for list in [["a", "b"], ["b", "a"], ["a", "a"]] {
+            assert!(denied(none, "Mix", &ids(plugin, &list)));
+            assert!(!denied(remove, "Mix", &ids(plugin, &list)));
+        }
+        assert!(denied(none, "Mix", &ids(plugin, &["a", "a", "b"])));
+        assert!(!denied(reorder, "Mix", &ids(plugin, &["a", "a", "b"])));
+        assert!(denied(none, "Mix", &ids(plugin, &["a", "b", "a", "a"])));
+        assert!(!denied(add, "Mix", &ids(plugin, &["a", "b", "a", "a"])));
+        assert!(denied(add, "Mix", &ids(plugin, &["a", "a", "b", "a"])));
+        assert!(denied(add, "Mix", &ids(plugin, &["a", "c", "b", "a"])));
+        assert!(!denied(add, "Mix", &ids(plugin, &["a", "b", "a", "c"])));
+        let mut list = stored.track_ids.clone();
+        list.push(foreign.id);
+        assert!(denied(add, "Mix", &list));
     }
 
     fn server_list(library: &Library, plugin: &str, id: &str) -> Option<Playlist> {

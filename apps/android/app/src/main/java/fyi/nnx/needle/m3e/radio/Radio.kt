@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fyi.nnx.needle.NeedleApp
+import fyi.nnx.needle.ui.startRankedStation
 import fyi.nnx.needle.core.Needle
 import fyi.nnx.needle.core.Ranked
 import fyi.nnx.needle.m3e.CoverTheme
@@ -97,9 +98,7 @@ fun startStation(id: String, title: String) {
 fun startYourStationNow() {
     showMessage("Tuning in…")
     NeedleApp.instance.scope.launch(Dispatchers.IO) {
-        val top = runCatching { core.stats(30u).topSongs.mapNotNull { it.songId } }.getOrDefault(emptyList())
-        val any = runCatching { core.songs().randomOrNull()?.id }.getOrNull()
-        val started = (top + listOfNotNull(any)).firstOrNull { runCatching { core.startRadio(it) }.isSuccess }
+        val started = core.startRankedStation()
         if (started == null) showMessage("Add music first") else {
             startedFrom.value = StartStation
             NeedleApp.instance.openPlayer.tryEmit(Unit)
@@ -131,7 +130,7 @@ fun RadioScreen() {
                 val lovedCount = loved ?: 0
                 MixGrid(
                     listOf(
-                        Mix("Shuffle all", total?.let { count(it.toInt(), "song") } ?: "", Icons.Rounded.Shuffle, strong = true) { playMix { songs().map { it.id } } },
+                        Mix("Shuffle all", total?.let { count(it.toInt(), "song") } ?: "", Icons.Rounded.Shuffle, strong = true) { playMix { searchSongIds("") } },
                         Mix("Favorites", if (lovedCount > 0) "${count(lovedCount, "song")}, shuffled" else "Heart songs to fill it", Icons.Rounded.Favorite, enabled = lovedCount > 0) {
                             playMix { favorites().map { it.id } }
                         },

@@ -60,9 +60,8 @@ struct StartRadioIntent: AudioPlaybackIntent {
         try await Task.detached {
             // From the song played most, or any song when nothing has played yet; the first
             // that can start one (a song whose file is gone cannot).
-            let top = try core.stats(days: 30).topSongs.compactMap(\.songId)
-            let any = try core.songs().randomElement()?.id
-            for id in top + [any].compactMap({ $0 }) where (try? core.radioFrom(id: id)) != nil { return }
+            for seed in try core.stationSeeds() where (try? core.radioFrom(id: seed.id)) != nil { return }
+            if let fallback = try core.anySong(), (try? core.radioFrom(id: fallback.id)) != nil { return }
             throw NeedleIntentError.say("Add music first")
         }.value
         return .result()

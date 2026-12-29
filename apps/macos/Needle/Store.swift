@@ -1413,7 +1413,11 @@ final class Store {
         let (core, before) = (core, rating)
         rating = Task {
             await before?.value
-            await Task.detached { for id in ids { try? core.rate(id: id, stars: UInt8(stars)) } }.value
+            do {
+                try await Task.detached { try core.rateBatch(ids: ids, stars: UInt8(stars)) }.value
+            } catch {
+                fail(error.localizedDescription)
+            }
             libraryVersion += 1
         }
     }

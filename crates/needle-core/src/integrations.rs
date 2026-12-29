@@ -1132,7 +1132,7 @@ impl NowPlayingTurn {
             .current
             .as_ref()
             .filter(|_| on && state.playing)
-            .map(|c| &c.track);
+            .map(|c| &*c.track);
         let key = track.map(crate::video::listen_key);
         if key == self.sent {
             return None;
@@ -2118,7 +2118,7 @@ mod tests {
         let set = |track: Option<&crate::model::Track>, playing: bool, loading: bool| {
             let mut s = state.lock().unwrap();
             s.current = track.map(|t| QueueItem {
-                track: t.clone(),
+                track: t.clone().into(),
                 reason: String::new(),
             });
             s.playing = playing;

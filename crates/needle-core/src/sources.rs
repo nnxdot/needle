@@ -90,6 +90,17 @@ pub struct Song {
 }
 
 impl Song {
+    /// Covers arriving through a library sync and a playlist share a download.
+    /// IDs from different sources may look identical in a delayed batch.
+    pub(crate) fn cover_key(&self, plugin: &str) -> String {
+        let key = if self.cover_id.is_empty() {
+            &self.cover
+        } else {
+            &self.cover_id
+        };
+        format!("{plugin}\0{key}")
+    }
+
     /// Read a song from a plugin's map. Numbers may come as numbers or as text.
     pub fn from_value(value: &Value) -> Option<Self> {
         let text = |key: &str| match &value[key] {
@@ -241,13 +252,12 @@ pub fn apply(library: &Library, plugin: &str, songs: &[Song]) -> Result<Synced> 
 /// server no longer has leave the library instead of staying, marked missing. An empty list
 /// removes nothing (a server that lists nothing for a moment must not empty the library).
 pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -> Result<Synced> {
-    let full = full && !songs.is_empty();
+    let remove_missing = full && !songs.is_empty();
     let now = chrono::Utc::now().timestamp();
     let mut db = library.connection()?;
-    let tx = db.transaction()?;
     let mut existing: HashMap<String, Track> = HashMap::new();
     {
-        let mut statement = tx.prepare(
+        let mut statement = db.prepare(
             "SELECT data,rating,play_count,last_played,missing FROM tracks WHERE path >= ?1 AND path < ?2",
         )?;
         let prefix = format!("{SCHEME}{plugin}/");
@@ -259,6 +269,12 @@ pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -
     }
     let mut synced = Synced::default();
     let mut seen = std::collections::HashSet::new();
+    let mut moving_covers = std::collections::HashSet::new();
+    // Take the playlist lock before SQLite's write lock, as a playlist save does.
+    let write = remove_missing.then(crate::server_playlists::writing);
+    // Defer the write lock until the first change. All changes, including missing
+    // flags and the sync timestamp, must roll back together on either kind of sync.
+    let tx = db.transaction()?;
     for song in songs {
         let mut track = to_track(plugin, song, now);
         if !seen.insert(track.id.clone()) {
@@ -293,14 +309,10 @@ pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -
             }
         }
         if full {
-            crate::media::forget_server_moving_cover(library, &track);
+            moving_covers.extend(crate::media::server_moving_cover_key(&track));
         }
         if (full || track.artwork.is_none()) && !song.cover.is_empty() {
-            let key = if song.cover_id.is_empty() {
-                song.cover.clone()
-            } else {
-                song.cover_id.clone()
-            };
+            let key = song.cover_key(plugin);
             synced
                 .covers
                 .push((track.id.clone(), song.cover.clone(), key));
@@ -311,7 +323,7 @@ pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -
         if seen.contains(id) {
             continue;
         }
-        if full {
+        if remove_missing {
             tx.execute("DELETE FROM tracks WHERE id=?", [id])?;
             tx.execute("DELETE FROM features WHERE track_id=?", [id])?;
             removed.insert(id.clone());
@@ -320,25 +332,32 @@ pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -
             synced.gone += 1;
         }
     }
-    tx.commit()?;
     synced.removed = removed.len();
     // Playlists let go of the songs that left (listening history keeps them by name).
     if !removed.is_empty() {
-        // Read and written with no app save between (see `server_playlists::writing`).
-        let _write = crate::server_playlists::writing();
-        for mut playlist in library.playlists()? {
-            if playlist.track_ids.iter().any(|id| removed.contains(id)) {
-                playlist.track_ids.retain(|id| !removed.contains(id));
-                // A server playlist's songs come back with its own sync: this is not a change
-                // to send to the server.
-                if let Some(link) = &mut playlist.server {
-                    link.songs.retain(|id| !removed.contains(id));
-                }
-                library.store_playlist(&playlist)?;
+        let prune = |ids: &mut Vec<String>| {
+            let before = ids.len();
+            ids.retain(|id| !removed.contains(id));
+            ids.len() != before
+        };
+        for mut playlist in Library::playlists_on(&tx)? {
+            let mut changed = prune(&mut playlist.track_ids);
+            // Prune the last synced list too, so cleanup is not sent as a user edit.
+            if let Some(link) = &mut playlist.server {
+                changed |= prune(&mut link.songs);
+            }
+            if changed {
+                Library::store_playlist_on(&tx, &playlist)?;
             }
         }
     }
-    library.set_json(&format!("source-synced:{plugin}"), &now)?;
+    Library::set_json_on(&tx, &format!("source-synced:{plugin}"), &now)?;
+    tx.commit()?;
+    drop(write);
+    // Files cannot roll back. Clear each album once, after releasing the writer.
+    for key in moving_covers {
+        crate::media::forget_server_moving_cover_by_key(library, &key);
+    }
     Ok(synced)
 }
 
@@ -408,7 +427,7 @@ pub fn fetch_covers(
     let told = Mutex::new(Instant::now());
     std::thread::scope(|scope| {
         // Servers make each small cover on request, so several at once hide the wait.
-        for _ in 0..12 {
+        for _ in 0..count.min(12) {
             scope.spawn(|| {
                 loop {
                     let Some((link, tracks)) = jobs.lock().unwrap_or_else(|e| e.into_inner()).pop()
@@ -449,20 +468,15 @@ pub fn fetch_covers(
                             continue;
                         }
                     };
-                    let mut first = true;
-                    for id in tracks {
-                        if let Ok(Some(mut track)) = library.track(id) {
-                            track.artwork = Some(path.to_string_lossy().into());
-                            if library.upsert(&track).is_ok() {
-                                done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            }
-                            // A moving picture is the album's moving cover too (one file for
-                            // both; nothing is fetched again for it).
-                            if first {
-                                first = false;
-                                crate::media::keep_moving_still_cover(library, &track);
-                            }
-                        }
+                    let given = library.set_artwork(&tracks, &path.to_string_lossy());
+                    done.fetch_add(given.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+                    // A moving picture is the album's moving cover too (one file for
+                    // both; nothing is fetched again for it).
+                    if let Some(track) = tracks
+                        .iter()
+                        .find_map(|id| library.track(id).ok().flatten())
+                    {
+                        crate::media::keep_moving_still_cover(library, &track);
                     }
                     let mut last = told.lock().unwrap_or_else(|e| e.into_inner());
                     if last.elapsed() > Duration::from_secs(1) {
@@ -3134,6 +3148,167 @@ mod tests {
             .find(|p| p.id == "p")
             .unwrap();
         assert_eq!(playlist.track_ids, vec![one]);
+    }
+
+    fn refresh_library() -> (tempfile::TempDir, Library, [Song; 3]) {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        let songs = ["one", "two", "three"].map(|id| Song {
+            id: id.into(),
+            title: id.into(),
+            ..Default::default()
+        });
+        apply(&library, "sub", &songs).unwrap();
+        library.set_json("source-synced:sub", &123).unwrap();
+        let ids: Vec<_> = songs.iter().map(|s| track_id("sub", &s.id)).collect();
+        for name in ["Local", "Server"] {
+            library
+                .store_playlist(&crate::model::Playlist {
+                    id: name.into(),
+                    name: name.into(),
+                    track_ids: ids.clone(),
+                    server: (name == "Server").then(|| crate::model::ServerPlaylist {
+                        plugin: "sub".into(),
+                        id: "remote".into(),
+                        name: name.into(),
+                        songs: ids.clone(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        (dir, library, songs)
+    }
+
+    fn assert_refresh_contents(library: &Library, songs: &[Song]) {
+        let ids: Vec<_> = songs.iter().map(|s| track_id("sub", &s.id)).collect();
+        assert_eq!(library.count().unwrap(), songs.len());
+        for (id, song) in ids.iter().zip(songs) {
+            let track = library.track(id).unwrap().unwrap();
+            assert!(!track.missing);
+            assert_eq!(track.title, song.title);
+        }
+        let lists = library.playlists().unwrap();
+        assert_eq!(lists.len(), 2);
+        for list in &lists {
+            assert_eq!(list.track_ids, ids);
+        }
+        assert_eq!(lists[1].server.as_ref().unwrap().songs, ids);
+        assert!(!lists[1].edited_here());
+    }
+
+    // Cross the old one-second commit interval before aborting the next write.
+    fn fail_after_slow_write(library: &Library, trigger: &str) {
+        let db = library.connection().unwrap();
+        db.create_scalar_function(
+            "slow_write",
+            0,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            |_| {
+                std::thread::sleep(Duration::from_millis(1050));
+                Ok(0)
+            },
+        )
+        .unwrap();
+        db.execute_batch(trigger).unwrap();
+        // The next sync checks out this connection with its temporary trigger.
+    }
+
+    #[test]
+    fn sync_rolls_back_slow_missing_updates_and_retries() {
+        let (_dir, library, songs) = refresh_library();
+        fail_after_slow_write(
+            &library,
+            "CREATE TEMP TRIGGER fail_second BEFORE UPDATE OF missing ON main.tracks
+             WHEN OLD.missing=0 AND NEW.missing=1 BEGIN
+                SELECT CASE WHEN (SELECT count(*) FROM tracks WHERE missing=1) = 0 THEN slow_write()
+                            ELSE RAISE(ABORT, 'second missing update') END;
+             END;",
+        );
+        let mut survivor = songs[0].clone();
+        survivor.title = "Renamed".into();
+        let error = apply(&library, "sub", std::slice::from_ref(&survivor)).unwrap_err();
+        assert_eq!(error.to_string(), "second missing update");
+        assert_eq!(status(&library, "sub"), (3, Some(123)));
+        assert_refresh_contents(&library, &songs);
+
+        library
+            .connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_second")
+            .unwrap();
+        let retry = apply(&library, "sub", &[survivor]).unwrap();
+        assert_eq!((retry.updated, retry.gone, retry.removed), (1, 2, 0));
+        assert_eq!(status(&library, "sub").0, 1);
+        assert_ne!(status(&library, "sub").1, Some(123));
+        let ids: Vec<_> = songs.iter().map(|s| track_id("sub", &s.id)).collect();
+        assert_eq!(library.track(&ids[0]).unwrap().unwrap().title, "Renamed");
+        for id in &ids[1..] {
+            assert!(library.track(id).unwrap().unwrap().missing);
+        }
+        for list in library.playlists().unwrap() {
+            assert_eq!(list.track_ids, ids);
+        }
+    }
+
+    #[test]
+    fn refresh_rolls_back_slow_deletions_and_retries() {
+        let (_dir, library, songs) = refresh_library();
+        let mut survivor = to_track("sub", &songs[0], 0);
+        let art = library.directory.join("artwork").join("cover.gif");
+        let frame = b"\x21\xF9\x04\0\0\0\0\0\x2C";
+        std::fs::write(&art, [b"GIF89a".as_slice(), frame, frame].concat()).unwrap();
+        survivor.artwork = Some(art.to_string_lossy().into_owned());
+        let moving = crate::media::keep_moving_still_cover(&library, &survivor).unwrap();
+        fail_after_slow_write(
+            &library,
+            "CREATE TEMP TRIGGER fail_second BEFORE DELETE ON main.tracks BEGIN
+                SELECT CASE WHEN (SELECT count(*) FROM tracks) = 3 THEN slow_write()
+                            ELSE RAISE(ABORT, 'second deletion') END;
+             END;",
+        );
+        let error = apply_with(&library, "sub", &songs[..1], true).unwrap_err();
+        assert_eq!(error.to_string(), "second deletion");
+        assert_refresh_contents(&library, &songs);
+        assert_eq!(status(&library, "sub").1, Some(123));
+        assert!(moving.is_file());
+
+        library
+            .connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_second")
+            .unwrap();
+        let retry = apply_with(&library, "sub", &songs[..1], true).unwrap();
+        assert_eq!(retry.removed, 2);
+        assert_refresh_contents(&library, &songs[..1]);
+        assert_ne!(status(&library, "sub").1, Some(123));
+        assert!(!moving.exists());
+    }
+
+    #[test]
+    fn refresh_rolls_back_when_playlist_cleanup_fails() {
+        let (_dir, library, songs) = refresh_library();
+        // The local playlist is saved first. Failure on the next one must undo both.
+        library
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_playlist BEFORE UPDATE ON playlists
+                 WHEN OLD.id = 'Server' BEGIN SELECT RAISE(ABORT, 'playlist cleanup'); END;",
+            )
+            .unwrap();
+        let mut changed = songs[0].clone();
+        changed.title = "Renamed".into();
+        let new = Song {
+            id: "new".into(),
+            title: "New".into(),
+            ..Default::default()
+        };
+        let error = apply_with(&library, "sub", &[changed, new], true).unwrap_err();
+        assert_eq!(error.to_string(), "playlist cleanup");
+        assert_refresh_contents(&library, &songs);
+        assert_eq!(status(&library, "sub").1, Some(123));
     }
 
     /// Server songs are not files here: they are never duplicates to recycle, files to move,

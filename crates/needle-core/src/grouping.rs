@@ -9,7 +9,8 @@
 use crate::database::Library;
 use crate::model::{Settings, Track};
 use anyhow::Result;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 
 /// The album artist of songs by several artists put together.
 pub const VARIOUS: &str = "Various Artists";
@@ -91,9 +92,8 @@ impl Library {
     /// Give every song on this device its album artist under Settings' rule; the number of
     /// songs that moved. After each scan, and when the rule changes.
     pub fn apply_album_rule(&self) -> Result<usize> {
-        let rule = AlbumRule::of(&self.settings()?);
-        let db = self.connection()?;
-        let mut tracks: Vec<Track> = {
+        let tracks: Vec<Track> = {
+            let db = self.connection()?;
             let mut stmt = db.prepare("SELECT data FROM tracks WHERE path NOT LIKE ?1")?;
             let rows = stmt.query_map([format!("{}%", crate::sources::SCHEME)], |r| {
                 r.get::<_, String>(0)
@@ -102,6 +102,34 @@ impl Library {
                 .filter_map(|data| serde_json::from_str::<Track>(&data).ok())
                 .collect()
         };
+        self.move_to_albums(tracks)
+    }
+
+    /// The rule reads a song's own tags and its folder's songs, so changed folders are enough.
+    pub(crate) fn apply_album_rule_in(&self, folders: &BTreeSet<PathBuf>) -> Result<usize> {
+        let mut tracks: Vec<Track> = vec![];
+        {
+            let db = self.connection()?;
+            let mut statement =
+                db.prepare_cached("SELECT data FROM tracks WHERE path>=?1 AND path<?2")?;
+            for folder in folders {
+                let (first, after) = crate::database::paths_inside(
+                    &folder.to_string_lossy(),
+                    std::path::MAIN_SEPARATOR,
+                );
+                let rows = statement.query_map([first, after], |row| row.get::<_, String>(0))?;
+                tracks.extend(
+                    rows.filter_map(|row| row.ok())
+                        .filter_map(|data| serde_json::from_str::<Track>(&data).ok()),
+                );
+            }
+        }
+        self.move_to_albums(tracks)
+    }
+
+    fn move_to_albums(&self, mut tracks: Vec<Track>) -> Result<usize> {
+        let rule = AlbumRule::of(&self.settings()?);
+        let db = self.connection()?;
         let artists = album_artists(&tracks, rule);
         let mut moved = 0;
         db.execute_batch("BEGIN")?;

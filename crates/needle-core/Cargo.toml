@@ -61,9 +61,9 @@ webpki-roots = "1.0.10"
 fips205 = { version = "0.5", default-features = false, features = ["slh-dsa-sha2-256s"] }
 # The phone remote's keys from its secret.
 hkdf = "0.12"
-rusqlite = { version = "0.41.1", features = ["bundled", "backup", "functions"] }
+rusqlite = { version = "0.41.1", features = ["bundled", "backup", "functions", "hooks"] }
 rusty-chromaprint = "0.3"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1.0.157"
 sha1_smol = "1"
 sha2 = "0.10"

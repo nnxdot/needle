@@ -224,7 +224,8 @@ mod tests {
                 path: "private track".into(),
                 sample_rate: 44100,
                 ..Default::default()
-            },
+            }
+            .into(),
             reason: String::new(),
         });
         state.output_rate = 48000;
